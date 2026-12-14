@@ -74,7 +74,8 @@ jobs:
             --clang-tidy-dir bazel-bin \
             --lcov coverage_results/coverage.dat \
             --html _site/dashboard/index.html \
-            --history _site/dashboard/quality_history.json
+            --history _site/dashboard/quality_history.json \
+            --summary-json _site/dashboard/quality_summary.json
 
       - name: Add .nojekyll
         run: touch _site/.nojekyll

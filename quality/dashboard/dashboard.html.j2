@@ -46,60 +46,186 @@
   .spark-wrap { display:flex; align-items:flex-end; gap:3px; height:32px; background:var(--surface); padding:4px 6px; border-radius:4px; }
   .spark-bar { width:10px; border-radius:2px 2px 0 0; min-height:2px; cursor:default; transition:opacity .15s; }
   .spark-bar:hover { opacity:.7; }
+  .status { display:flex; gap:1rem; flex-wrap:wrap; margin-bottom:1rem; }
+  .status-box { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:1rem 1.2rem; min-width:220px; }
+  .status-box .title { color:var(--muted); font-size:.78rem; text-transform:uppercase; }
+  .status-box .value { font-size:1.6rem; font-weight:700; margin-top:.2rem; }
+  .status-good { color:#27ae60; }
+  .status-warning { color:#e67e22; }
+  .status-critical { color:#e74c3c; }
+  .queue, .gates { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:1rem 1.1rem; margin-bottom:1rem; }
+  .queue h3, .gates h3 { font-size:.95rem; margin-bottom:.6rem; color:var(--text); }
+  .queue-item, .gate-item { display:flex; justify-content:space-between; gap:1rem; border-top:1px solid var(--border); padding:.55rem 0; }
+  .queue-item:first-of-type, .gate-item:first-of-type { border-top:none; }
+  .prio { font-weight:700; min-width:2.2rem; }
+  .prio-p0 { color:#e74c3c; }
+  .prio-p1 { color:#e67e22; }
+  .prio-p2 { color:#58a6ff; }
+  .prio-p3 { color:#8b949e; }
+  .gate-pass { color:#27ae60; font-weight:700; }
+  .gate-fail { color:#e74c3c; font-weight:700; }
+  .clickable { cursor:pointer; transition:transform .12s ease, border-color .12s ease; }
+  .clickable:hover { transform:translateY(-1px); border-color:var(--accent); }
+  .clickable:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  /* ── Code viewer modal ── */
+  .modal-overlay { display:none; position:fixed; inset:0; background:rgba(0,0,0,.72); z-index:999; align-items:center; justify-content:center; }
+  .modal-overlay.open { display:flex; }
+  .modal { background:var(--surface); border:1px solid var(--border); border-radius:10px; width:88vw; max-width:1100px; max-height:88vh; display:flex; flex-direction:column; overflow:hidden; }
+  .modal-header { display:flex; align-items:center; justify-content:space-between; padding:.7rem 1rem; border-bottom:1px solid var(--border); gap:.75rem; }
+  .modal-title { font-size:.95rem; font-weight:600; font-family:monospace; color:var(--accent); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .modal-meta { font-size:.8rem; color:var(--muted); white-space:nowrap; }
+  .modal-close { background:none; border:1px solid var(--border); border-radius:6px; color:var(--muted); cursor:pointer; padding:.25rem .6rem; font-size:1rem; line-height:1; flex-shrink:0; }
+  .modal-close:hover { color:var(--text); border-color:var(--accent); }
+  .modal-body { overflow:auto; flex:1; }
+  .code-table { width:100%; border-collapse:collapse; font-family:monospace; font-size:.82rem; }
+  .code-table td { padding:.15rem .5rem; vertical-align:top; white-space:pre; border:none; }
+  .code-table .ln { color:var(--muted); text-align:right; user-select:none; padding-right:.9rem; min-width:3rem; border-right:1px solid var(--border); }
+  .code-table tr.hl-err td { background:#3d1414; }
+  .code-table tr.hl-err .ln { background:#4a1a1a; color:#e74c3c; font-weight:700; }
+  .code-table tr.hl-warn td { background:#2d2407; }
+  .code-table tr.hl-warn .ln { background:#352b08; color:#e67e22; font-weight:700; }
+  .modal-msg { padding:.6rem 1rem; background:#1c2128; border-bottom:1px solid var(--border); font-size:.85rem; }
+  .modal-msg .badge { margin-right:.4rem; }
 </style>
 </head>
 <body>
 <h1>Quality Dashboard</h1>
 <p class="meta">Generated: {{ timestamp }}</p>
 
+{# ── Code viewer modal ── #}
+<div id="code-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+  <div class="modal">
+    <div class="modal-header">
+      <span class="modal-title" id="modal-title"></span>
+      <span class="modal-meta" id="modal-meta"></span>
+      <button class="modal-close" onclick="closeModal()" title="Close (Esc)">✕</button>
+    </div>
+    <div class="modal-msg" id="modal-msg" style="display:none"></div>
+    <div class="modal-body">
+      <table class="code-table" id="modal-code"></table>
+    </div>
+  </div>
+</div>
+
+{# Embed source files as a JSON map for the modal viewer #}
+<script id="src-data" type="application/json">
+{{ source_files | tojson }}
+</script>
+
+{# ── Status + score ── #}
+<div class="status">
+  {% set status_cls = 'status-' ~ overview.status|lower %}
+  <div class="status-box clickable" data-tab="kpi" tabindex="0" role="button" title="Open KPI trends">
+    <div class="title">Overall Quality Status</div>
+    <div class="value {{ status_cls }}">{{ overview.status }}</div>
+  </div>
+  <div class="status-box clickable" data-tab="kpi" tabindex="0" role="button" title="Open KPI trends">
+    <div class="title">Quality Score</div>
+    <div class="value">{{ overview.quality_score }}/100</div>
+  </div>
+  <div class="status-box">
+    <div class="title">Run Context</div>
+    <div style="font-size:.88rem; margin-top:.35rem; line-height:1.35">
+      {% if overview.run.branch %}<div>Branch: <span class="mono">{{ overview.run.branch }}</span></div>{% endif %}
+      {% if overview.run.commit %}<div>Commit: <span class="mono">{{ overview.run.commit }}</span></div>{% endif %}
+      {% if overview.run.run_url %}<div><a href="{{ overview.run.run_url }}" target="_blank" rel="noopener noreferrer">Workflow run</a></div>{% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="gates">
+  <h3>Quality Gates</h3>
+  {% for g in gates %}
+  {% set gname = g.name|lower %}
+  {% set gtab = 'kpi' %}
+  {% if 'codeql' in gname %}{% set gtab = 'codeql' %}{% endif %}
+  {% if 'clang' in gname %}{% set gtab = 'clang' %}{% endif %}
+  {% if 'coverage' in gname %}{% set gtab = 'coverage' %}{% endif %}
+  {% set gcq = '' %}
+  {% if 'critical codeql' in gname %}{% set gcq = 'critical' %}{% endif %}
+  {% if 'high codeql' in gname %}{% set gcq = 'high' %}{% endif %}
+  <div class="gate-item clickable" data-tab="{{ gtab }}" {% if gcq %}data-cq-sev="{{ gcq }}"{% endif %} tabindex="0" role="button" title="Open related details">
+    <div>{{ g.name }} <span class="muted">(target {{ g.target }})</span></div>
+    <div class="mono">
+      actual: {{ g.actual }}{% if 'coverage' in g.name|lower and g.actual != 'N/A' %}%{% endif %}
+      {% if g.pass is none %}
+        <span class="muted">UNKNOWN</span>
+      {% else %}
+        <span class="{{ 'gate-pass' if g.pass else 'gate-fail' }}">{{ 'PASS' if g.pass else 'FAIL' }}</span>
+      {% endif %}
+    </div>
+  </div>
+  {% endfor %}
+</div>
+
+<div class="queue">
+  <h3>What To Fix Next</h3>
+  {% for a in actions %}
+  {% set p = a.priority|lower %}
+  {% set atitle = a.title|lower %}
+  {% set atab = 'kpi' %}
+  {% if 'codeql' in atitle %}{% set atab = 'codeql' %}{% endif %}
+  {% if 'clang' in atitle %}{% set atab = 'clang' %}{% endif %}
+  {% if 'coverage' in atitle or 'hotspot' in atitle %}{% set atab = 'coverage' %}{% endif %}
+  <div class="queue-item clickable" data-tab="{{ atab }}" tabindex="0" role="button" title="Open related details">
+    <div>
+      <span class="prio prio-{{ p }}">{{ a.priority }}</span>
+      <strong>{{ a.title }}</strong>
+      <div class="muted" style="font-size:.82rem">{{ a.reason }}</div>
+    </div>
+    <div class="mono muted">{{ a.owner }}</div>
+  </div>
+  {% endfor %}
+</div>
+
 {# ── Summary cards ── #}
 <div class="cards">
   {% for sev in ['critical','high','error','warning','medium','low','recommendation','note'] %}
     {% set n = codeql_counts[sev] %}
     {% if n %}
-      <div class="card">
+      <div class="card clickable" data-tab="codeql" data-cq-sev="{{ sev }}" tabindex="0" role="button" title="Filter CodeQL by {{ sev }}">
         <div class="num" style="color:{{ sev_colour(sev) }}">{{ n }}</div>
         <div class="label">CodeQL {{ sev }}</div>
       </div>
     {% endif %}
   {% endfor %}
   {% if not codeql_rows %}
-    <div class="card">
+    <div class="card clickable" data-tab="codeql" data-cq-sev="" tabindex="0" role="button" title="Open CodeQL details">
       <div class="num" style="color:#27ae60">0</div>
       {% if prev %}<div class="delta">{{ delta(0, prev.codeql, false) }}</div>{% endif %}
       <div class="label">CodeQL findings</div>
     </div>
   {% elif prev %}
-    <div class="card" style="border-style:dashed;min-width:80px">
+    <div class="card clickable" data-tab="kpi" tabindex="0" role="button" title="Open KPI trend" style="border-style:dashed;min-width:80px">
       <div class="num" style="font-size:1.25rem">{{ delta(codeql_rows|length, prev.codeql, false) }}</div>
       <div class="label">CodeQL Δ</div>
     </div>
   {% endif %}
 
-  <div class="card">
+  <div class="card clickable" data-tab="clang" tabindex="0" role="button" title="Open Clang-Tidy details">
     <div class="num" style="color:{{ '#e74c3c' if clang_errors else ('#e67e22' if clang_rows else '#27ae60') }}">{{ clang_rows|length }}</div>
     {% if prev %}<div class="delta">{{ delta(clang_rows|length, prev.clang_tidy, false) }}</div>{% endif %}
     <div class="label">Clang-Tidy</div>
   </div>
 
   {% if cov %}
-    {% for key, hk, label in [('line_pct','line_cov','Line Cov'),('func_pct','func_cov','Func Cov'),('branch_pct','branch_cov','Branch Cov')] %}
-      <div class="card">
+    {% for key, hk, label, cidx in [('line_pct','line_cov','Line Cov',1),('func_pct','func_cov','Func Cov',2),('branch_pct','branch_cov','Branch Cov',3)] %}
+      <div class="card clickable" data-tab="coverage" data-cv-sort="{{ cidx }}" tabindex="0" role="button" title="Open coverage details">
         <div class="num" style="color:{{ cov_colour(cov[key]) }}">{{ '%.1f'|format(cov[key]) }}%</div>
         {% if prev and prev[hk] is not none %}<div class="delta">{{ delta(cov[key], prev[hk], true) }}</div>{% endif %}
         <div class="label">{{ label }}</div>
       </div>
     {% endfor %}
   {% else %}
-    <div class="card"><div class="num" style="color:#95a5a6">N/A</div><div class="label">Coverage</div></div>
+    <div class="card clickable" data-tab="coverage" tabindex="0" role="button" title="Open coverage details"><div class="num" style="color:#95a5a6">N/A</div><div class="label">Coverage</div></div>
   {% endif %}
 </div>
 
 <div class="tabs">
-  <button class="tab-btn active" onclick="showTab('codeql',this)">CodeQL ({{ codeql_rows|length }})</button>
-  <button class="tab-btn" onclick="showTab('clang',this)">Clang-Tidy ({{ clang_rows|length }})</button>
-  <button class="tab-btn" onclick="showTab('coverage',this)">Coverage ({{ ('%.1f'|format(cov.line_pct) ~ '%') if cov else 'N/A' }})</button>
-  <button class="tab-btn" onclick="showTab('kpi',this)">KPI / Trends ({{ history|length }} runs)</button>
+  <button class="tab-btn active" data-tab="codeql" onclick="showTab('codeql',this)">CodeQL ({{ codeql_rows|length }})</button>
+  <button class="tab-btn" data-tab="clang" onclick="showTab('clang',this)">Clang-Tidy ({{ clang_rows|length }})</button>
+  <button class="tab-btn" data-tab="coverage" onclick="showTab('coverage',this)">Coverage ({{ ('%.1f'|format(cov.line_pct) ~ '%') if cov else 'N/A' }})</button>
+  <button class="tab-btn" data-tab="kpi" onclick="showTab('kpi',this)">KPI / Trends ({{ history|length }} runs)</button>
 </div>
 
 {# ── CodeQL tab ── #}
@@ -122,7 +248,14 @@
         <td><span class="badge" style="background:{{ sev_colour(r.severity) }}">{{ r.severity|upper }}</span></td>
         <td class="mono">{{ r.name }}</td>
         <td>{{ r.message }}</td>
-        <td class="mono muted">{{ r.path }}{% if r.start_line %}:{{ r.start_line }}{% endif %}</td>
+        <td class="mono muted">
+        {% if r.path %}
+          <span class="file-link" data-path="{{ r.path }}" data-line="{{ r.start_line or '' }}" data-sev="{{ r.severity|lower }}" data-msg="{{ r.message }}"
+            style="cursor:pointer;color:var(--accent);text-decoration:underline dotted" title="Open {{ r.path }}{% if r.start_line %}:{{ r.start_line }}{% endif %} in code viewer">
+            {{ r.path }}{% if r.start_line %}:{{ r.start_line }}{% endif %}
+          </span>
+        {% endif %}
+      </td>
       </tr>
       {% endfor %}
     </tbody>
@@ -152,7 +285,14 @@
         <td><span class="badge" style="background:{{ sev_colour(r.severity) }}">{{ r.severity|upper }}</span></td>
         <td class="mono">{{ r.check }}</td>
         <td>{{ r.message }}</td>
-        <td class="mono muted">{{ r.path }}{% if r.line %}:{{ r.line }}{% endif %}</td>
+      <td class="mono muted">
+        {% if r.path %}
+          <span class="file-link" data-path="{{ r.path }}" data-line="{{ r.line or '' }}" data-sev="{{ r.severity|lower }}" data-msg="{{ r.message }}"
+            style="cursor:pointer;color:var(--accent);text-decoration:underline dotted" title="Open {{ r.path }}{% if r.line %}:{{ r.line }}{% endif %} in code viewer">
+            {{ r.path }}{% if r.line %}:{{ r.line }}{% endif %}
+          </span>
+        {% endif %}
+      </td>
       </tr>
       {% endfor %}
     </tbody>
@@ -166,8 +306,8 @@
 <div id="tab-coverage" class="panel">
   {% if cov %}
   <div class="cov-summary">
-    {% for key, label, detail_key in [('line_pct','Line Coverage','lines'),('func_pct','Function Coverage','funcs'),('branch_pct','Branch Coverage','branches')] %}
-    <div class="cov-box">
+    {% for key, label, detail_key, cidx in [('line_pct','Line Coverage','lines',1),('func_pct','Function Coverage','funcs',2),('branch_pct','Branch Coverage','branches',3)] %}
+    <div class="cov-box clickable" data-tab="coverage" data-cv-sort="{{ cidx }}" tabindex="0" role="button" title="Sort coverage table by {{ label|lower }}">
       <div class="big" style="color:{{ cov_colour(cov[key]) }}">{{ '%.1f'|format(cov[key]) }}%</div>
       <div class="sub">{{ label }}</div>
       <div class="detail">{{ cov[detail_key] }}</div>
@@ -278,7 +418,12 @@ function showTab(name, btn) {
   document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
   document.getElementById('tab-' + name).classList.add('active');
-  btn.classList.add('active');
+  if (btn) {
+    btn.classList.add('active');
+    return;
+  }
+  const mapped = document.querySelector('.tab-btn[data-tab="' + name + '"]');
+  if (mapped) mapped.classList.add('active');
 }
 const cqRows = Array.from(document.querySelectorAll('#cq-tbody tr'));
 function cqFilter() {
@@ -298,6 +443,121 @@ let ctDir=1; function ctSort(c) { const tb=document.getElementById('ct-tbody');
   [...tb.querySelectorAll('tr')].sort((a,b)=>(a.cells[c]?.textContent||'').localeCompare(b.cells[c]?.textContent||'')*ctDir).forEach(r=>tb.appendChild(r)); ctDir*=-1; }
 let cvDir=1; function cvSort(c) { const tb=document.getElementById('cv-tbody');
   [...tb.querySelectorAll('tr')].sort((a,b)=>(parseFloat(a.cells[c]?.dataset.val||0)-parseFloat(b.cells[c]?.dataset.val||0))*cvDir).forEach(r=>tb.appendChild(r)); cvDir*=-1; }
+
+function handleDrilldown(el) {
+  const tab = el.dataset.tab;
+  if (tab) showTab(tab);
+
+  if (Object.prototype.hasOwnProperty.call(el.dataset, 'cqSev')) {
+    const sel = document.getElementById('cq-sev');
+    if (sel) {
+      sel.value = el.dataset.cqSev || '';
+      cqFilter();
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(el.dataset, 'ctSev')) {
+    const sel = document.getElementById('ct-sev');
+    if (sel) {
+      sel.value = el.dataset.ctSev || '';
+      ctFilter();
+    }
+  }
+
+  if (el.dataset.cvSort) {
+    const col = parseInt(el.dataset.cvSort, 10);
+    if (!Number.isNaN(col)) cvSort(col);
+  }
+}
+
+document.querySelectorAll('.clickable').forEach(el => {
+  el.addEventListener('click', () => handleDrilldown(el));
+  el.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      handleDrilldown(el);
+    }
+  });
+});
+
+// ── Code viewer modal ──────────────────────────────────────────────────────
+const _srcData = JSON.parse(document.getElementById('src-data').textContent);
+
+function openModal(rawPath, lineStr, sev, msg) {
+  const line = parseInt(lineStr, 10) || 0;
+  // try exact key, then strip leading slash, then strip leading component
+  const key = [rawPath, rawPath.replace(/^\//, ''),
+                rawPath.replace(/^\//, '').replace(/^[^/]+\//, '')]
+               .find(k => Object.prototype.hasOwnProperty.call(_srcData, k));
+
+  const modal  = document.getElementById('code-modal');
+  const title  = document.getElementById('modal-title');
+  const meta   = document.getElementById('modal-meta');
+  const msgBox = document.getElementById('modal-msg');
+  const codeEl = document.getElementById('modal-code');
+
+  const display = rawPath + (line ? ':' + line : '');
+  title.textContent = display;
+
+  if (msg && sev) {
+    const col = sev === 'critical' ? '#c0392b' : sev === 'high' || sev === 'error' ? '#e74c3c'
+                : sev === 'warning' || sev === 'medium' ? '#e67e22' : '#95a5a6';
+    msgBox.innerHTML = `<span class="badge" style="background:${col}">${sev.toUpperCase()}</span>${msg}`;
+    msgBox.style.display = '';
+  } else {
+    msgBox.style.display = 'none';
+  }
+
+  if (!key) {
+    codeEl.innerHTML = `<tr><td colspan="2" style="color:var(--muted);padding:2rem;text-align:center">Source file not available locally.<br><code style="font-size:.8rem">${rawPath}</code></td></tr>`;
+    meta.textContent = 'source not embedded';
+  } else {
+    const lines = _srcData[key];
+    meta.textContent = `${lines.length} lines`;
+    const hlClass = (sev === 'error' || sev === 'critical') ? 'hl-err' : 'hl-warn';
+    const ctx = 8; // lines of context around error
+    const from = line ? Math.max(1, line - ctx) : 1;
+    const to   = line ? Math.min(lines.length, line + ctx) : lines.length;
+    let html = '';
+    for (let i = from; i <= to; i++) {
+      const isTarget = i === line;
+      const code = lines[i - 1]
+        .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      html += `<tr class="${isTarget ? hlClass : ''}" id="modal-ln-${i}">`
+            + `<td class="ln">${i}</td>`
+            + `<td>${code}</td>`
+            + `</tr>`;
+    }
+    codeEl.innerHTML = html;
+  }
+
+  modal.classList.add('open');
+  if (line) {
+    requestAnimationFrame(() => {
+      const row = document.getElementById('modal-ln-' + line);
+      if (row) row.scrollIntoView({block:'center', behavior:'smooth'});
+    });
+  }
+}
+
+function closeModal() {
+  document.getElementById('code-modal').classList.remove('open');
+}
+
+document.getElementById('code-modal').addEventListener('click', (ev) => {
+  if (ev.target === ev.currentTarget) closeModal();
+});
+
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') closeModal();
+});
+
+document.querySelectorAll('.file-link').forEach(el => {
+  el.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    openModal(el.dataset.path, el.dataset.line, el.dataset.sev, el.dataset.msg);
+  });
+});
 </script>
 </body>
 </html>

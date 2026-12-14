@@ -172,8 +172,180 @@ def save_history(path: pathlib.Path, history: list[dict]) -> None:
     print(f"History saved:    {path}  ({len(history)} runs)")
 
 
+def _safe_float(value, default=0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _check_group(check_name: str) -> str:
+    prefix = (check_name or "other").split("-", 1)[0].lower()
+    groups = {"bugprone", "readability", "modernize", "performance", "cppcoreguidelines", "clang-analyzer"}
+    return prefix if prefix in groups else "other"
+
+
+def _quality_score(codeql_counts: Counter, clang_rows: list[dict], cov_summary: dict | None) -> tuple[int, str]:
+    critical = codeql_counts.get("critical", 0)
+    high = codeql_counts.get("high", 0) + codeql_counts.get("error", 0)
+    warning = codeql_counts.get("warning", 0) + codeql_counts.get("medium", 0)
+    low = codeql_counts.get("low", 0) + codeql_counts.get("recommendation", 0) + codeql_counts.get("note", 0)
+    clang_errors = sum(1 for r in clang_rows if r.get("severity") == "error")
+    clang_warnings = sum(1 for r in clang_rows if r.get("severity") == "warning")
+
+    has_cov = bool(cov_summary)
+    line_cov = _safe_float(cov_summary.get("line_pct") if has_cov else None)
+    branch_cov = _safe_float(cov_summary.get("branch_pct") if has_cov else None)
+
+    penalty = 0.0
+    penalty += 12 * critical
+    penalty += 6 * high
+    penalty += 2 * warning
+    penalty += 0.8 * low
+    penalty += 4 * clang_errors
+    penalty += 0.5 * clang_warnings
+    if has_cov:
+        penalty += max(0.0, 80.0 - line_cov) * 1.0
+        penalty += max(0.0, 70.0 - branch_cov) * 0.8
+
+    score = max(0, int(round(100.0 - penalty)))
+    status = "Good" if score >= 90 else ("Warning" if score >= 75 else "Critical")
+    return score, status
+
+
+def build_overview(codeql_rows, clang_rows, cov_summary, cov_files, history, timestamp) -> tuple[dict, list[dict], list[dict], list[dict]]:
+    codeql_counts = Counter(r["severity"].lower() for r in codeql_rows)
+    clang_check_groups = Counter(_check_group(r.get("check", "")) for r in clang_rows)
+
+    issue_by_file = Counter()
+    for r in codeql_rows:
+        if r.get("path"):
+            issue_by_file[r["path"]] += 1
+    for r in clang_rows:
+        if r.get("path"):
+            issue_by_file[r["path"]] += 1
+
+    low_cov_files = [
+        {
+            "file": f.get("file", ""),
+            "line_pct": _safe_float(f.get("line_pct")),
+            "issues": issue_by_file.get(f.get("file", ""), 0),
+        }
+        for f in cov_files
+        if _safe_float(f.get("line_pct"), 100.0) < 70.0
+    ]
+    low_cov_files.sort(key=lambda x: (x["line_pct"], -x["issues"]))
+
+    prev = history[-2] if len(history) >= 2 else {}
+    score, status = _quality_score(codeql_counts, clang_rows, cov_summary)
+
+    has_cov = bool(cov_summary)
+    line_cov = _safe_float(cov_summary.get("line_pct") if has_cov else None, default=0.0)
+    branch_cov = _safe_float(cov_summary.get("branch_pct") if has_cov else None, default=0.0)
+    clang_errors = sum(1 for r in clang_rows if r.get("severity") == "error")
+
+    gates = [
+        {"name": "Critical CodeQL findings", "target": "== 0", "actual": codeql_counts.get("critical", 0), "pass": codeql_counts.get("critical", 0) == 0},
+        {"name": "High CodeQL findings", "target": "<= 2", "actual": codeql_counts.get("high", 0) + codeql_counts.get("error", 0), "pass": (codeql_counts.get("high", 0) + codeql_counts.get("error", 0)) <= 2},
+        {"name": "Clang-Tidy errors", "target": "== 0", "actual": clang_errors, "pass": clang_errors == 0},
+        {"name": "Line coverage", "target": ">= 80%", "actual": round(line_cov, 1) if has_cov else "N/A", "pass": (line_cov >= 80.0) if has_cov else None},
+        {"name": "Branch coverage", "target": ">= 70%", "actual": round(branch_cov, 1) if has_cov else "N/A", "pass": (branch_cov >= 70.0) if has_cov else None},
+    ]
+
+    actions = []
+    if codeql_counts.get("critical", 0) > 0:
+        actions.append({"priority": "P0", "title": "Fix critical CodeQL alerts", "reason": f"{codeql_counts.get('critical', 0)} critical findings detected", "owner": "Security/Backend"})
+    high_count = codeql_counts.get("high", 0) + codeql_counts.get("error", 0)
+    if high_count > 0:
+        actions.append({"priority": "P1", "title": "Reduce high-severity CodeQL alerts", "reason": f"{high_count} high/error findings remain", "owner": "Backend"})
+    if clang_errors > 0:
+        actions.append({"priority": "P1", "title": "Fix Clang-Tidy errors", "reason": f"{clang_errors} errors from static analysis", "owner": "Core Team"})
+    if has_cov and _safe_float(cov_summary.get("line_pct") if cov_summary else None, default=100.0) < 80.0:
+        actions.append({"priority": "P2", "title": "Increase line coverage", "reason": f"Current line coverage {line_cov:.1f}% is below 80% target", "owner": "Test Owners"})
+    if low_cov_files:
+        worst = low_cov_files[0]
+        actions.append({"priority": "P2", "title": "Address low-coverage hotspot", "reason": f"{worst['file']} at {worst['line_pct']:.1f}% line coverage", "owner": "Module Owner"})
+    if not actions:
+        actions.append({"priority": "P3", "title": "Maintain current quality baseline", "reason": "All quality gates are currently passing", "owner": "All Contributors"})
+
+    overview = {
+        "schema_version": "1.0",
+        "generated_at": timestamp,
+        "run": {
+            "commit": os.environ.get("GITHUB_SHA", "")[:12],
+            "branch": os.environ.get("GITHUB_REF_NAME", ""),
+            "workflow": os.environ.get("GITHUB_WORKFLOW", ""),
+            "run_url": "https://github.com/{}/actions/runs/{}".format(os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("GITHUB_RUN_ID", "")) if os.environ.get("GITHUB_REPOSITORY") and os.environ.get("GITHUB_RUN_ID") else "",
+        },
+        "status": status,
+        "quality_score": score,
+        "totals": {
+            "codeql": len(codeql_rows),
+            "clang_tidy": len(clang_rows),
+            "codeql_by_severity": dict(codeql_counts),
+            "clang_by_group": dict(clang_check_groups),
+            "coverage": {
+                "line_pct": line_cov if cov_summary else None,
+                "func_pct": _safe_float(cov_summary.get("func_pct") if cov_summary else None, default=0.0) if cov_summary else None,
+                "branch_pct": branch_cov if cov_summary else None,
+            },
+        },
+        "delta": {
+            "codeql": len(codeql_rows) - int(prev.get("codeql", len(codeql_rows))) if prev else None,
+            "clang_tidy": len(clang_rows) - int(prev.get("clang_tidy", len(clang_rows))) if prev else None,
+            "line_cov": round(line_cov - _safe_float(prev.get("line_cov"), line_cov), 1) if prev and prev.get("line_cov") is not None and cov_summary else None,
+            "branch_cov": round(branch_cov - _safe_float(prev.get("branch_cov"), branch_cov), 1) if prev and prev.get("branch_cov") is not None and cov_summary else None,
+        },
+        "gates": gates,
+        "actions": actions[:5],
+        "top_files_by_issues": [{"file": f, "count": c} for f, c in issue_by_file.most_common(5)],
+        "coverage_hotspots": low_cov_files[:5],
+        "widgets": [
+            {"id": "quality_status", "title": "Overall Quality Status", "type": "status"},
+            {"id": "quality_score", "title": "Quality Score", "type": "numeric"},
+            {"id": "risk_summary", "title": "CodeQL/Clang Risk Summary", "type": "cards"},
+            {"id": "coverage_summary", "title": "Coverage Summary", "type": "cards"},
+            {"id": "quality_gates", "title": "Quality Gates", "type": "checklist"},
+            {"id": "action_queue", "title": "What to Fix Next", "type": "queue"},
+            {"id": "trend_table", "title": "Run History and Deltas", "type": "table"},
+        ],
+    }
+    return overview, gates, actions[:5], low_cov_files[:5]
+
+
+def save_summary_json(path: pathlib.Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    print(f"Summary JSON:    {path}")
+
+
+def load_source_files(workspace: pathlib.Path, codeql_rows: list[dict], clang_rows: list[dict]) -> dict[str, list[str]]:
+    """Read source files referenced by findings and return {rel_path: [lines...]}."""
+    paths: set[str] = set()
+    for r in codeql_rows:
+        if r.get("path"):
+            paths.add(r["path"].lstrip("/"))
+    for r in clang_rows:
+        if r.get("path"):
+            paths.add(r["path"].lstrip("/"))
+    sources: dict[str, list[str]] = {}
+    for rel in sorted(paths):
+        candidate = workspace / rel
+        if not candidate.is_file():
+            # try stripping one leading path component
+            parts = pathlib.Path(rel).parts
+            if len(parts) > 1:
+                candidate = workspace / pathlib.Path(*parts[1:])
+        if candidate.is_file():
+            try:
+                sources[rel] = candidate.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                pass
+    return sources
+
+
 # ── HTML rendering ────────────────────────────────────────────────────────────
-def render_dashboard(codeql_rows, clang_rows, cov_summary, cov_files, history, timestamp) -> str:
+def render_dashboard(codeql_rows, clang_rows, cov_summary, cov_files, history, timestamp, overview, gates, actions, source_files=None) -> str:
     env = Environment(loader=FileSystemLoader(str(_TEMPLATE_DIR)), autoescape=True)
     env.globals["sev_colour"] = _sev_colour
     env.globals["cov_colour"] = _cov_colour
@@ -183,6 +355,9 @@ def render_dashboard(codeql_rows, clang_rows, cov_summary, cov_files, history, t
     tmpl = env.get_template("dashboard.html.j2")
     return tmpl.render(
         timestamp=timestamp,
+        overview=overview,
+        gates=gates,
+        actions=actions,
         codeql_rows=codeql_rows,
         codeql_counts=Counter(r["severity"].lower() for r in codeql_rows),
         clang_rows=clang_rows,
@@ -192,6 +367,7 @@ def render_dashboard(codeql_rows, clang_rows, cov_summary, cov_files, history, t
         cov_files=cov_files,
         history=history,
         prev=history[-2] if len(history) >= 2 else None,
+        source_files=source_files or {},
     )
 
 
@@ -258,6 +434,7 @@ def main() -> int:
     parser.add_argument("--html",           default="codeql_results/dashboard.html")
     parser.add_argument("--github-summary", action="store_true")
     parser.add_argument("--history",        default="codeql_results/quality_history.json")
+    parser.add_argument("--summary-json",   default="")
     parser.add_argument("--serve",          action="store_true")
     parser.add_argument("--port",           type=int, default=8080)
     args = parser.parse_args()
@@ -271,6 +448,7 @@ def main() -> int:
     lcov_path      = _r(args.lcov) if args.lcov else pathlib.Path("")
     html_path      = _r(args.html)
     hist_path      = _r(args.history)
+    summary_path   = _r(args.summary_json) if args.summary_json else html_path.parent / "quality_summary.json"
     html_path.parent.mkdir(parents=True, exist_ok=True)
 
     codeql_rows            = load_codeql_csv(csv_path)
@@ -286,8 +464,22 @@ def main() -> int:
                     "branch_cov": cov_summary.get("branch_pct") if cov_summary else None})
     save_history(hist_path, history)
 
+    overview, gates, actions, _ = build_overview(
+        codeql_rows,
+        clang_rows,
+        cov_summary,
+        cov_files,
+        history,
+        timestamp,
+    )
+    save_summary_json(summary_path, overview)
+
+    source_files = load_source_files(_ws, codeql_rows, clang_rows)
+    print(f"  Source files: {len(source_files)} embedded for code viewer")
+
     html_path.write_text(render_dashboard(codeql_rows, clang_rows,
-                                          cov_summary, cov_files, history, timestamp),
+                                          cov_summary, cov_files, history, timestamp,
+                                          overview, gates, actions, source_files),
                          encoding="utf-8")
     print(f"Dashboard written to: {html_path}")
     print(f"  CodeQL:     {len(codeql_rows)} findings")

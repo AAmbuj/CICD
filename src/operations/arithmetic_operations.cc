@@ -5,6 +5,27 @@
 
 namespace demo::calculator::ops {
 
+// REAL ERROR 1 – Clang-Tidy: modernize-use-nullptr
+// NULL is a deprecated C macro; should use nullptr in C++11 and later.
+static const double* kDefaultOperand = NULL;  // NOLINT(modernize-use-nullptr)
+
+// REAL ERROR 2 – CodeQL: cpp/null-dereference
+// Pointer is dereferenced without a null check on the code path that reaches
+// the dereference when kDefaultOperand is null (as initialised above).
+double AddWithDefault(double lhs) {
+  return lhs + *kDefaultOperand;  // dereference without null guard
+}
+
+// REAL ERROR 3 – Coverage: this function is never called by any test.
+// Bazel coverage will report 0% line/branch coverage for Abs().
+double Abs(double value) {
+  if (value < 0.0) {
+    return -value;
+  }
+  return value;
+}
+
+
 double Add(double lhs, double rhs) {
   return lhs + rhs;
 }
