@@ -5,21 +5,13 @@
 
 namespace demo::calculator::ops {
 
-double Add(double lhs, double rhs) {
-  return lhs + rhs;
-}
+double Add(double lhs, double rhs) { return lhs + rhs; }
 
-double Add(double lhs, double rhs, double extra) {
-  return lhs + rhs + extra;
-}
+double Add(double lhs, double rhs, double extra) { return lhs + rhs + extra; }
 
-double Subtract(double lhs, double rhs) {
-  return lhs - rhs;
-}
+double Subtract(double lhs, double rhs) { return lhs - rhs; }
 
-double Multiply(double lhs, double rhs) {
-  return lhs * rhs;
-}
+double Multiply(double lhs, double rhs) { return lhs * rhs; }
 
 double Divide(double lhs, double rhs) {
   if (std::fpclassify(rhs) == FP_ZERO) {

@@ -1,64 +1,59 @@
-name: CodeQL Analysis
+name: CodeQL
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-  # Scheduled CodeQL runs are part of nightly-quality.yml.
+  workflow_call:
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
 
 jobs:
-  analyze:
-    name: CodeQL Analyze (Bazel)
-    runs-on: ubuntu-latest
+  codeql:
+    name: CodeQL security analysis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     permissions:
-      security-events: write
       actions: read
       contents: read
-
+      security-events: write
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Bazel
-        uses: bazel-contrib/setup-bazel@0.8.5
+      - uses: actions/checkout@v4
+      - uses: bazel-contrib/setup-bazel@0.8.5
         with:
           bazelisk-cache: true
-          disk-cache: ${{ github.workflow }}
           repository-cache: true
-
-      - name: Run Bazel-native CodeQL analysis
-        run: bazel run //quality/static_analysis:codeql_lint -- --target=//...
-
-      - name: Upload SARIF to GitHub Code Scanning
-        continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v3
+      - name: Initialize security analysis
+        uses: github/codeql-action/init@v4
         with:
-          sarif_file: codeql_results/codeql-results.sarif
-          category: /language:cpp
-
-      - name: Generate analysis dashboard
-        if: always()
+          languages: c-cpp
+          build-mode: manual
+          queries: security-extended
+      - name: Compile C++ under CodeQL tracing
         run: |
-          # CodeQL-only snapshot; Clang-Tidy and coverage show as "not run" here.
-          # Trends across runs are tracked by nightly-quality.yml.
-          bazel run //quality/dashboard:generate_dashboard -- \
-            --csv            codeql_results/codeql-results.csv \
-            --clang-tidy-dir clang_tidy_results \
-            --html           codeql_results/dashboard.html \
-            --github-summary
-
-      - name: Upload dashboard artifacts
-        if: always()
+          target_labels="$(bazel query 'kind("cc_(binary|library|test) rule", //...)')"
+          test -n "$target_labels"
+          mapfile -t targets <<< "$target_labels"
+          bazel --batch build --config=codeql \
+            --copt="-DCODEQL_FORCE_REBUILD=${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}" \
+            --disk_cache= --remote_cache= "${targets[@]}"
+      - name: Analyze and upload security results
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:cpp
+          output: codeql_results
+      - name: Record check status
+        if: ${{ !cancelled() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          mkdir -p check-result
+          printf '{"status":"%s"}\n' "$JOB_STATUS" > check-result/status.json
+      - name: Upload CodeQL report
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: static-analysis-dashboard
+          name: check-codeql
           path: |
-            codeql_results/dashboard.html
-            codeql_results/codeql-results.csv
-            codeql_results/codeql-results.sarif
+            check-result/status.json
+            codeql_results/
+          if-no-files-found: warn
           retention-days: 14

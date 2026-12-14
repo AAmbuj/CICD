@@ -1,11 +1,9 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("//quality/clang_tidy:linters.bzl", "clang_tidy_test")
-load("//quality/dashboard:quality_dashboard.bzl", "quality_dashboard_page")
 load(
     "@score_tooling//bazel/rules/rules_score:rules_score.bzl",
-    "assumed_system_requirements",
     "architectural_design",
+    "assumed_system_requirements",
     "component",
     "component_requirements",
     "dependability_analysis",
@@ -14,6 +12,8 @@ load(
     "unit",
     "unit_design",
 )
+load("//quality/clang_tidy:linters.bzl", "clang_tidy_test")
+load("//quality/dashboard:quality_dashboard.bzl", "quality_dashboard_page")
 
 cc_library(
     name = "calculator_operations",
@@ -38,8 +38,8 @@ cc_library(
         "include/calculator/i_calculator_service.h",
     ],
     includes = ["include"],
-    deps = [":calculator_operations"],
     visibility = ["//visibility:private"],
+    deps = [":calculator_operations"],
 )
 
 cc_library(
@@ -51,21 +51,21 @@ cc_library(
         "include/calculator/operations/arithmetic_operations.h",
     ],
     includes = ["include"],
+    visibility = ["//visibility:public"],
     deps = [
         ":calculator_core",
         ":calculator_operations",
     ],
-    visibility = ["//visibility:public"],
 )
 
 cc_test(
     name = "calculator_service_unit_test",
     srcs = ["tests/unit/calculator_service_unit_test.cc"],
+    visibility = ["//visibility:public"],
     deps = [
         ":calculator_lib",
         "@googletest//:gtest_main",
     ],
-    visibility = ["//visibility:public"],
 )
 
 # The Clang-Tidy aspect does not propagate through deps, so lint the libraries directly.
@@ -101,23 +101,23 @@ unit_design(
 
 unit(
     name = "CalculatorService",
-    unit_design = [":calculator_service_design"],
-    implementation = [":calculator_core"],
+    maturity = "development",
     scope = [":calculator_operations"],
     tests = [":calculator_service_unit_test"],
-    maturity = "development",
+    unit_design = [":calculator_service_design"],
+    implementation = [":calculator_core"],
 )
 
 component(
     name = "CalculatorComponent",
     components = [":CalculatorService"],
+    maturity = "development",
     # The ASRs are listed so lobster can resolve the CompReqs' derived_from links.
     requirements = [
         ":assumed_system_requirements",
         ":component_requirements",
     ],
     test_case_coverage_lock = "test_case_coverage.lock.yaml",
-    maturity = "development",
 )
 
 dependability_analysis(
@@ -127,32 +127,32 @@ dependability_analysis(
 
 quality_dashboard_page(
     name = "quality_dashboard",
-    template = "doc/verification/quality_dashboard.rst",
-    tests = [":calculator_service_unit_test"],
+    testonly = True,
+    instrumentation_filter = "^//components/calculator[/:]",
     lint_targets = [
         ":calculator_core",
         ":calculator_operations",
     ],
-    instrumentation_filter = "^//components/calculator[/:]",
-    testonly = True,
+    template = "doc/verification/quality_dashboard.rst",
+    tests = [":calculator_service_unit_test"],
 )
 
 # rules_score has no dedicated checklist rule; glossary() publishes plain RST pages.
 glossary(
     name = "quality_dashboard_page",
-    srcs = [":quality_dashboard"],
     testonly = True,
+    srcs = [":quality_dashboard"],
 )
 
 dependable_element(
     name = "CalculatorElement",
-    requirements = [":assumed_system_requirements"],
     architectural_design = [":calculator_architecture"],
-    dependability_analysis = [":calculator_dependability_analysis"],
-    components = [":CalculatorComponent"],
-    tests = [],
     checklists = [":quality_dashboard_page"],
+    components = [":CalculatorComponent"],
+    dependability_analysis = [":calculator_dependability_analysis"],
     integrity_level = "QM",
     maturity = "development",
+    requirements = [":assumed_system_requirements"],
+    tests = [],
     visibility = ["//:__pkg__"],
 )

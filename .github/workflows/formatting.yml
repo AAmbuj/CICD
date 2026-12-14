@@ -1,0 +1,50 @@
+name: Formatting
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  formatting:
+    name: Clang-Format and Buildifier
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned formatters
+        env:
+          BUILDIFIER_VERSION: v10.3.0
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y clang-format-19
+          mkdir -p "$HOME/.local/bin"
+          curl --fail --silent --show-error --location \
+            "https://github.com/bazel-contrib/buildtools/releases/download/${BUILDIFIER_VERSION}/buildifier-linux-amd64" \
+            --output "$HOME/.local/bin/buildifier"
+          chmod +x "$HOME/.local/bin/buildifier"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Check C and C++ formatting
+        run: |
+          git ls-files -z '*.c' '*.cc' '*.cpp' '*.cxx' '*.h' '*.hh' '*.hpp' '*.hxx' |
+            xargs -0 -r clang-format-19 --dry-run --Werror
+      - name: Check Bazel formatting
+        if: ${{ !cancelled() }}
+        run: |
+          git ls-files -z '*.bzl' '*.bazel' BUILD WORKSPACE |
+            xargs -0 -r buildifier -mode=check
+      - name: Record check status
+        if: ${{ !cancelled() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          mkdir -p check-result
+          printf '{"status":"%s"}\n' "$JOB_STATUS" > check-result/status.json
+      - name: Upload formatting result
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-formatting
+          path: check-result/status.json
+          retention-days: 14

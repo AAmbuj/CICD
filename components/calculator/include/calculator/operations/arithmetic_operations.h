@@ -6,7 +6,8 @@
 namespace demo::calculator::ops {
 
 // These functions follow the IEEE-754 `double` behavior documented on
-// ICalculatorService: operands are not validated and non-finite values propagate.
+// ICalculatorService: operands are not validated and non-finite values
+// propagate.
 
 /** Returns the sum of two operands. */
 double Add(double lhs, double rhs);

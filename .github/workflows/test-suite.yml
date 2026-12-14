@@ -1,0 +1,47 @@
+name: Test Suite
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test-suite:
+    name: Unit and integration tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: bazel-contrib/setup-bazel@0.8.5
+        with:
+          bazelisk-cache: true
+          disk-cache: ci-test-suite
+          repository-cache: true
+      - name: Run all unit and integration tests
+        run: |
+          targets="$(bazel query 'kind("(cc|py|sh)_test rule", //...) except tests(//:clang_tidy) except tests(//:safety_sentinel)')"
+          test -n "$targets"
+          mapfile -t tests <<< "$targets"
+          bazel test --nokeep_going --notest_keep_going \
+            --test_verbose_timeout_warnings "${tests[@]}"
+      - name: Run application integration smoke test
+        run: bazel run //:calculator
+      - name: Record check status
+        if: ${{ !cancelled() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          mkdir -p check-result
+          printf '{"status":"%s"}\n' "$JOB_STATUS" > check-result/status.json
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-test-suite
+          path: |
+            check-result/status.json
+            bazel-testlogs/**/test.log
+            bazel-testlogs/**/test.xml
+          if-no-files-found: warn
+          retention-days: 14

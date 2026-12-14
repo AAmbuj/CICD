@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Unified quality dashboard: CodeQL MISRA + Clang-Tidy + Coverage.
+"""Unified quality dashboard: CodeQL, Clang-Tidy, Safety Sentinel + Coverage.
 
 Usage (local):
     bazel run //quality/dashboard:generate_dashboard -- \\
-        --csv            codeql_results/codeql-results.csv \\
+        --sarif-dir      codeql_results/ \\
         --clang-tidy-dir bazel-bin \\
         --lcov           <path>/_coverage/_coverage_report.dat \\
         --html           codeql_results/dashboard.html \\
@@ -11,9 +11,10 @@ Usage (local):
 
 Usage (CI):
     bazel run //quality/dashboard:generate_dashboard -- \\
-        --csv            codeql_results/codeql-results.csv \\
+        --sarif-dir      codeql_results/ \\
         --clang-tidy-dir clang_tidy_results \\
         --lcov           coverage_results/coverage.dat \\
+        --safety-json    safety-security-report.json \\
         --html           codeql_results/dashboard.html \\
         --github-summary
 """
@@ -82,6 +83,85 @@ def load_codeql_csv(path: pathlib.Path) -> list[dict]:
                          "path": row[4].strip(),
                          "start_line": row[5].strip() if len(row) > 5 else ""})
     return sorted(rows, key=lambda r: _SEV_ORDER.get(r["severity"].lower(), 99))
+
+
+def _sarif_severity(rule: dict, result: dict) -> str:
+    properties = rule.get("properties", {})
+    score = properties.get("security-severity", result.get("properties", {}).get("security-severity"))
+    try:
+        score = float(score)
+    except (TypeError, ValueError):
+        score = None
+    if score is not None:
+        if score >= 9:
+            return "critical"
+        if score >= 7:
+            return "high"
+        if score >= 4:
+            return "medium"
+        return "low"
+    level = str(result.get("level", "warning")).lower()
+    return {"error": "high", "warning": "warning", "note": "note"}.get(level, level)
+
+
+def load_codeql_sarif(search_dir: pathlib.Path) -> tuple[list[dict], bool]:
+    sarif_files = [search_dir] if search_dir.is_file() else sorted(search_dir.rglob("*.sarif"))
+    rows = []
+    for path in sarif_files:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for run in data.get("runs", []):
+            rules = run.get("tool", {}).get("driver", {}).get("rules", [])
+            rules_by_id = {rule.get("id"): rule for rule in rules}
+            for result in run.get("results", []):
+                rule = rules_by_id.get(result.get("ruleId"), {})
+                location = next(iter(result.get("locations", [])), {})
+                physical = location.get("physicalLocation", {})
+                artifact = physical.get("artifactLocation", {}).get("uri", "")
+                region = physical.get("region", {})
+                message = result.get("message", {})
+                rows.append({
+                    "name": result.get("ruleId", rule.get("name", "CodeQL")),
+                    "description": rule.get("shortDescription", {}).get("text", ""),
+                    "severity": _sarif_severity(rule, result),
+                    "message": message.get("text", message.get("markdown", "")),
+                    "path": artifact,
+                    "start_line": str(region.get("startLine", "")),
+                })
+    rows.sort(key=lambda r: _SEV_ORDER.get(r["severity"].lower(), 99))
+    return rows, bool(sarif_files)
+
+
+def load_safety_report(path: pathlib.Path) -> tuple[list[dict], bool]:
+    if not path.is_file():
+        return [], False
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not data.get("reportAvailable", True):
+        return [], False
+
+    findings = []
+    for result in data.get("Results", []):
+        target = result.get("Target", "")
+        for category, key in (
+            ("Vulnerability", "Vulnerabilities"),
+            ("Misconfiguration", "Misconfigurations"),
+            ("Secret", "Secrets"),
+        ):
+            for finding in result.get(key) or []:
+                # Sanitized reports intentionally omit matched secret values and code snippets.
+                title = finding.get("Title") or finding.get("RuleID") or finding.get("VulnerabilityID") or finding.get("ID") or category
+                findings.append({
+                    "category": category,
+                    "severity": str(finding.get("Severity", "UNKNOWN")).lower(),
+                    "id": finding.get("VulnerabilityID") or finding.get("RuleID") or finding.get("ID") or "",
+                    "title": title,
+                    "target": target,
+                    "package": finding.get("PkgName", ""),
+                    "version": finding.get("InstalledVersion", ""),
+                    "fixed_version": finding.get("FixedVersion", ""),
+                    "url": finding.get("PrimaryURL", ""),
+                })
+    findings.sort(key=lambda f: _SEV_ORDER.get(f["severity"], 99))
+    return findings, True
 
 
 _CT_FULL_RE   = re.compile(r'^(.+?):(\d+):\d+: (warning|error): (.+?) \[([^\]]+)\]\s*$')
@@ -201,6 +281,13 @@ def load_history(path: pathlib.Path) -> list[dict]:
         return []
 
 
+def load_run_statuses(path: pathlib.Path) -> dict:
+    if not path.is_file():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return data if isinstance(data, dict) else {}
+
+
 def save_history(path: pathlib.Path, history: list[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(history, indent=2), encoding="utf-8")
@@ -210,7 +297,7 @@ def save_history(path: pathlib.Path, history: list[dict]) -> None:
 # ── HTML rendering ────────────────────────────────────────────────────────────
 def render_dashboard(
     codeql_rows, codeql_available, clang_rows, clang_available, cov_summary, cov_files,
-    history, timestamp
+    safety_rows, safety_available, check_statuses, history, timestamp
 ) -> str:
     env = Environment(loader=FileSystemLoader(str(_TEMPLATE_DIR)), autoescape=True)
     env.globals["sev_colour"] = _sev_colour
@@ -228,6 +315,10 @@ def render_dashboard(
         clang_available=clang_available,
         clang_counts=Counter(r["severity"] for r in clang_rows),
         clang_errors=sum(1 for r in clang_rows if r["severity"] == "error"),
+        safety_rows=safety_rows,
+        safety_available=safety_available,
+        safety_counts=Counter(r["severity"] for r in safety_rows),
+        check_statuses=check_statuses,
         cov=cov_summary or None,
         cov_files=cov_files,
         history=history,
@@ -245,10 +336,15 @@ def write_embedded_rst(template: pathlib.Path, output: pathlib.Path, html: str) 
 
 # ── GitHub Actions step summary ───────────────────────────────────────────────
 def write_github_summary(
-    codeql_rows, codeql_available, clang_rows, clang_available, cov_summary, history, summary_path
+    codeql_rows, codeql_available, clang_rows, clang_available, cov_summary,
+    safety_rows, safety_available, check_statuses, history, summary_path
 ) -> None:
-    lines = ["## Quality Dashboard\n",
-             "### CodeQL (MISRA C++)\n"]
+    lines = ["## Nightly Quality Dashboard\n", "### Check results\n",
+             "| Check | Result |", "|-------|--------|"]
+    for name, result in check_statuses.items():
+        lines.append(f"| {name} | {result} |")
+
+    lines += ["", "### CodeQL security analysis\n"]
     if not codeql_available:
         lines.append("**Not run: CodeQL results are unavailable.**\n")
     elif not codeql_rows:
@@ -272,6 +368,20 @@ def write_github_summary(
         for sev in ["error","warning"]:
             if sev in counts: lines.append(f"| {sev.capitalize()} | {counts[sev]} |")
 
+    lines += ["", "### Safety Sentinel\n"]
+    if not safety_available:
+        lines.append("**Security scan report unavailable.**\n")
+    elif not safety_rows:
+        lines.append("**No HIGH or CRITICAL security findings.** :white_check_mark:\n")
+    else:
+        lines += [f"**Total: {len(safety_rows)} findings**\n",
+                  "| Category | Severity | Identifier | Target |",
+                  "|----------|----------|------------|--------|"]
+        for finding in safety_rows:
+            lines.append(
+                f"| {finding['category']} | {finding['severity']} | "
+                f"{finding['id']} | {finding['target']} |"
+            )
     lines += ["", "### Coverage\n"]
     if cov_summary:
         lines += ["| Metric | Value |", "|--------|-------|",
@@ -287,6 +397,7 @@ def write_github_summary(
                   "| Metric | Prev | Now | Δ |", "|--------|------|-----|---|"]
         for label, key, hib in [("CodeQL findings","codeql",False),
                                   ("Clang-Tidy warnings","clang_tidy",False),
+                                  ("Safety Sentinel findings","safety_findings",False),
                                   ("Line coverage %","line_cov",True),
                                   ("Branch coverage %","branch_cov",True)]:
             pv, cv = prev.get(key), curr.get(key)
@@ -307,8 +418,11 @@ def write_github_summary(
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate unified quality dashboard")
     parser.add_argument("--csv",            default="codeql_results/codeql-results.csv")
+    parser.add_argument("--sarif-dir",      default="")
     parser.add_argument("--clang-tidy-dir", default="bazel-bin")
     parser.add_argument("--lcov",           default="")
+    parser.add_argument("--safety-json",    default="")
+    parser.add_argument("--statuses",       default="")
     parser.add_argument("--html",           default="codeql_results/dashboard.html")
     parser.add_argument("--github-summary", action="store_true")
     parser.add_argument("--history",        default="codeql_results/quality_history.json")
@@ -324,29 +438,39 @@ def main() -> int:
     def _r(p): pp = pathlib.Path(p); return pp if pp.is_absolute() else _ws / pp
 
     csv_path       = _r(args.csv)
+    sarif_dir      = _r(args.sarif_dir) if args.sarif_dir else pathlib.Path("")
     clang_tidy_dir = _r(args.clang_tidy_dir)
     lcov_path      = _r(args.lcov) if args.lcov else pathlib.Path("")
+    safety_path    = _r(args.safety_json) if args.safety_json else pathlib.Path("")
+    statuses_path  = _r(args.statuses) if args.statuses else pathlib.Path("")
     html_path      = _r(args.html)
     hist_path      = _r(args.history)
     html_path.parent.mkdir(parents=True, exist_ok=True)
 
-    codeql_available       = csv_path.is_file()
-    codeql_rows            = load_codeql_csv(csv_path)
+    if args.sarif_dir:
+        codeql_rows, codeql_available = load_codeql_sarif(sarif_dir)
+    else:
+        codeql_available = csv_path.is_file()
+        codeql_rows = load_codeql_csv(csv_path)
     clang_rows, clang_available = load_clang_tidy(clang_tidy_dir)
     cov_summary, cov_files = load_lcov(lcov_path)
+    safety_rows, safety_available = load_safety_report(safety_path)
+    check_statuses = load_run_statuses(statuses_path)
     timestamp = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
     history = load_history(hist_path)
     history.append({"date": timestamp, "codeql": len(codeql_rows) if codeql_available else None,
                     "clang_tidy": len(clang_rows) if clang_available else None,
+                    "safety_findings": len(safety_rows) if safety_available else None,
                     "line_cov":   cov_summary.get("line_pct")   if cov_summary else None,
                     "func_cov":   cov_summary.get("func_pct")   if cov_summary else None,
                     "branch_cov": cov_summary.get("branch_pct") if cov_summary else None})
     save_history(hist_path, history)
 
     html_path.write_text(render_dashboard(codeql_rows, codeql_available, clang_rows,
-                                          clang_available, cov_summary, cov_files, history,
-                                          timestamp),
+                                          clang_available, cov_summary, cov_files,
+                                          safety_rows, safety_available, check_statuses,
+                                          history, timestamp),
                          encoding="utf-8")
     if args.rst:
         write_embedded_rst(_r(args.rst_template), _r(args.rst), html_path.read_text(encoding="utf-8"))
@@ -355,6 +479,8 @@ def main() -> int:
           else "  CodeQL:     not run (results unavailable)")
     print(f"  Clang-Tidy: {len(clang_rows)} warnings" if clang_available
           else "  Clang-Tidy: not run (reports unavailable)")
+    print(f"  Safety:     {len(safety_rows)} findings" if safety_available
+          else "  Safety:     not run (report unavailable)")
     if cov_summary:
         print(f"  Coverage:   {cov_summary['line_pct']:.1f}% lines  "
               f"{cov_summary['func_pct']:.1f}% funcs  "
@@ -367,7 +493,7 @@ def main() -> int:
         if summary_file:
             write_github_summary(
                 codeql_rows, codeql_available, clang_rows, clang_available, cov_summary,
-                history, summary_file
+                safety_rows, safety_available, check_statuses, history, summary_file
             )
         else:
             print("Warning: --github-summary set but $GITHUB_STEP_SUMMARY not defined",

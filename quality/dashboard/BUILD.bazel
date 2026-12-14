@@ -1,4 +1,4 @@
-load("@rules_python//python:defs.bzl", "py_binary", "py_library")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 
 filegroup(
     name = "templates",
@@ -7,7 +7,10 @@ filegroup(
 
 py_library(
     name = "dashboard_lib",
-    srcs = ["generate_dashboard.py"],
+    srcs = [
+        "generate_dashboard.py",
+        "sanitize_trivy_report.py",
+    ],
     data = [":templates"],
     deps = [
         "@dashboard_deps//jinja2",
@@ -19,8 +22,14 @@ py_binary(
     name = "generate_dashboard",
     srcs = ["generate_dashboard.py"],
     data = [":templates"],
-    deps = [":dashboard_lib"],
     visibility = ["//visibility:public"],
+    deps = [":dashboard_lib"],
+)
+
+py_test(
+    name = "generate_dashboard_test",
+    srcs = ["generate_dashboard_test.py"],
+    deps = [":dashboard_lib"],
 )
 
 py_binary(

@@ -1,0 +1,49 @@
+name: Full Project Build
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  full-build:
+    name: Build workspace and documentation from scratch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      # Only downloads are cached; compilation starts from scratch on a fresh runner.
+      - uses: bazel-contrib/setup-bazel@0.8.5
+        with:
+          bazelisk-cache: true
+          repository-cache: true
+      - name: Build the entire workspace and documentation
+        run: bazel build --nokeep_going --disk_cache= --remote_cache= //... //components/calculator:CalculatorElement_doc
+      - name: Stage documentation
+        if: github.event_name != 'pull_request' && github.event_name != 'schedule' && github.ref == 'refs/heads/main'
+        run: |
+          mkdir -p _site
+          cp -a bazel-bin/components/calculator/CalculatorElement_doc/html/. _site/
+          chmod -R u+w _site
+          touch _site/.nojekyll
+      - name: Upload documentation for Pages deployment
+        if: github.event_name != 'pull_request' && github.event_name != 'schedule' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+          retention-days: 7
+      - name: Record check status
+        if: ${{ !cancelled() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          mkdir -p check-result
+          printf '{"status":"%s"}\n' "$JOB_STATUS" > check-result/status.json
+      - name: Upload build result
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-full-build
+          path: check-result/status.json
+          retention-days: 14

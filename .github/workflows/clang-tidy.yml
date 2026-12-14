@@ -1,0 +1,43 @@
+name: Clang-Tidy
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  clang-tidy:
+    name: C++ lint and static analysis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: bazel-contrib/setup-bazel@0.8.5
+        with:
+          bazelisk-cache: true
+          disk-cache: ci-clang-tidy
+          repository-cache: true
+      - name: Run Clang-Tidy
+        run: bazel test --nokeep_going --notest_keep_going //:clang_tidy
+      - name: Collect Clang-Tidy reports
+        if: ${{ !cancelled() }}
+        run: scripts/collect-clang-tidy-reports.sh clang_tidy_results
+      - name: Record check status
+        if: ${{ !cancelled() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          mkdir -p check-result
+          printf '{"status":"%s"}\n' "$JOB_STATUS" > check-result/status.json
+      - name: Upload Clang-Tidy reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-clang-tidy
+          path: |
+            check-result/status.json
+            clang_tidy_results/
+            bazel-testlogs/**/test.log
+          if-no-files-found: warn
+          retention-days: 14

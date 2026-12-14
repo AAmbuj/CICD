@@ -1,8 +1,5 @@
 name: Bazel CI
 
-# One job builds, verifies (tests, traceability verdicts, Clang-Tidy) and measures coverage,
-# so the Bazel analysis and action caches are shared instead of being rebuilt per workflow.
-
 on:
   push:
     branches: [main]
@@ -18,121 +15,36 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  bazel-build-test-run:
-    name: Bazel Build → Test → Coverage → Docs
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install lcov
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y lcov
-
-      - name: Set up Bazel
-        uses: bazel-contrib/setup-bazel@0.8.5
-        with:
-          bazelisk-cache: true
-          disk-cache: ${{ github.workflow }}
-          repository-cache: true
-
-      - name: Bazel build (all targets and documentation)
-        run: bazel build //... //components/calculator:CalculatorElement_doc
-
-      - name: Bazel test (unit tests, traceability verdicts, Clang-Tidy)
-        run: |
-          bazel test \
-            --test_output=errors \
-            --test_verbose_timeout_warnings \
-            --build_tests_only \
-            //:project_checks
-
-      - name: Collect Clang-Tidy reports
-        if: always()
-        run: scripts/collect-clang-tidy-reports.sh clang_tidy_results
-
-      - name: Upload Clang-Tidy reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: clang-tidy-reports
-          path: clang_tidy_results/
-          retention-days: 14
-
-      - name: Upload test logs on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: bazel-test-logs
-          path: |
-            bazel-testlogs/**/test.log
-            bazel-testlogs/**/test.xml
-          retention-days: 7
-
-      - name: Bazel coverage
-        run: bazel coverage //:calculator_test
-
-      - name: Generate coverage report
-        run: |
-          REPORT="$(bazel info output_path)/_coverage/_coverage_report.dat"
-          mkdir -p coverage_results
-          cp "$REPORT" coverage_results/coverage.dat
-          lcov --summary coverage_results/coverage.dat
-          genhtml coverage_results/coverage.dat \
-            --output-directory coverage_html \
-            --title "Calculator Coverage" \
-            --legend \
-            --show-details
-
-      - name: Upload coverage reports
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage-report
-          path: |
-            coverage_html/
-            coverage_results/coverage.dat
-          retention-days: 14
-
-      - name: Bazel run (smoke test binary output)
-        run: bazel run //:calculator
-
-      - name: Stage documentation site
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        run: |
-          rm -rf _site
-          mkdir -p _site
-          cp -a bazel-bin/components/calculator/CalculatorElement_doc/html/. _site/
-          chmod -R u+w _site
-          touch _site/.nojekyll
-
-      - name: Configure GitHub Pages
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        uses: actions/configure-pages@v5
-
-      - name: Upload Pages artifact
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: _site
-
-  deploy-docs:
-    name: Deploy documentation to GitHub Pages
-    runs-on: ubuntu-latest
-    needs: bazel-build-test-run
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+  codeql:
+    name: CodeQL
+    uses: ./.github/workflows/codeql.yml
     permissions:
-      pages: write
-      id-token: write
-    concurrency:
-      group: pages
-      cancel-in-progress: true
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      actions: read
+      contents: read
+      security-events: write
 
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+  clang-tidy:
+    name: Clang-Tidy
+    uses: ./.github/workflows/clang-tidy.yml
+
+  full-build:
+    name: Full Project Build
+    uses: ./.github/workflows/full-build.yml
+
+  formatting:
+    name: Formatting (Clang-Format & Buildifier)
+    uses: ./.github/workflows/formatting.yml
+
+  safety-sentinel:
+    name: Safety Sentinel
+    uses: ./.github/workflows/safety-sentinel.yml
+
+  test-suite:
+    name: Test Suite
+    needs: full-build
+    uses: ./.github/workflows/test-suite.yml
+
+  coverage:
+    name: Code Coverage
+    needs: full-build
+    uses: ./.github/workflows/code-coverage.yml

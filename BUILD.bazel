@@ -1,7 +1,6 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary")
-load("//quality/clang_tidy:linters.bzl", "clang_tidy_test")
-
 load("@score_tooling//skills_sync:sync_skills.bzl", "sync_skills")
+load("//quality/clang_tidy:linters.bzl", "clang_tidy_test")
 
 sync_skills()
 
@@ -32,13 +31,23 @@ test_suite(
 )
 
 test_suite(
+    name = "safety_sentinel",
+    tests = [
+        "//:sync_skills.check",
+        "//components/calculator:CalculatorComponent",
+        "//components/calculator:CalculatorElement",
+        "//components/calculator:CalculatorService",
+        "//components/calculator:assumed_system_requirements",
+        "//components/calculator:calculator_architecture",
+        "//components/calculator:component_requirements",
+    ],
+)
+
+test_suite(
     name = "project_checks",
     tests = [
         ":calculator_test",
         ":clang_tidy",
-        "//components/calculator:CalculatorComponent",
-        "//components/calculator:CalculatorElement",
-        "//components/calculator:CalculatorService",
-        "//:sync_skills.check",
+        ":safety_sentinel",
     ],
 )

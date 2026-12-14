@@ -5,79 +5,133 @@ on:
     - cron: '0 3 * * *'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-quality-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  quality:
-    name: Quality Checks (No Deploy)
-    runs-on: ubuntu-latest
+  codeql:
+    name: CodeQL
+    uses: ./.github/workflows/codeql.yml
     permissions:
+      actions: read
       contents: read
       security-events: write
+
+  clang-tidy:
+    name: Clang-Tidy
+    uses: ./.github/workflows/clang-tidy.yml
+
+  full-build:
+    name: Full Project Build
+    uses: ./.github/workflows/full-build.yml
+
+  formatting:
+    name: Formatting (Clang-Format & Buildifier)
+    uses: ./.github/workflows/formatting.yml
+
+  safety-sentinel:
+    name: Safety Sentinel
+    uses: ./.github/workflows/safety-sentinel.yml
+
+  test-suite:
+    name: Test Suite
+    needs: full-build
+    uses: ./.github/workflows/test-suite.yml
+
+  coverage:
+    name: Code Coverage
+    needs: full-build
+    uses: ./.github/workflows/code-coverage.yml
+
+  dashboard:
+    name: Nightly Quality Dashboard
+    if: ${{ always() && !cancelled() }}
+    needs:
+      - codeql
+      - clang-tidy
+      - full-build
+      - formatting
+      - safety-sentinel
+      - test-suite
+      - coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -qq && sudo apt-get install -y lcov
-
-      - uses: bazel-contrib/setup-bazel@0.8.5
-        with:
-          bazelisk-cache: true
-          disk-cache: ${{ github.workflow }}
-          repository-cache: true
-
       - name: Restore quality history
         uses: actions/cache/restore@v4
         with:
-          path: codeql_results/quality_history.json
+          path: quality_history.json
           key: quality-history-${{ github.run_id }}
           restore-keys: quality-history-
-
-      - name: Run Clang-Tidy
-        continue-on-error: true
-        run: bazel test //:clang_tidy
-
-      - name: Run CodeQL
-        continue-on-error: true
-        run: bazel run //quality/static_analysis:codeql_lint -- --target=//...
-
-      - name: Run Coverage
-        continue-on-error: true
-        run: bazel coverage //:calculator_test
-
-      - name: Collect results & generate dashboard
-        if: always()
+      - name: Download check reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: check-*
+          path: nightly-inputs
+          merge-multiple: false
+      - name: Record check results
+        env:
+          CODEQL_STATUS: ${{ needs.codeql.result }}
+          CLANG_TIDY_STATUS: ${{ needs.clang-tidy.result }}
+          BUILD_STATUS: ${{ needs.full-build.result }}
+          FORMATTING_STATUS: ${{ needs.formatting.result }}
+          SAFETY_SENTINEL_STATUS: ${{ needs.safety-sentinel.result }}
+          TEST_SUITE_STATUS: ${{ needs.test-suite.result }}
+          COVERAGE_STATUS: ${{ needs.coverage.result }}
         run: |
-          scripts/collect-clang-tidy-reports.sh clang_tidy_results
-          mkdir -p coverage_results coverage_html
-          REPORT="$(bazel info output_path)/_coverage/_coverage_report.dat"
-          [[ -f "$REPORT" ]] && cp "$REPORT" coverage_results/coverage.dat && genhtml "$REPORT" -o coverage_html --legend || true
-          bazel run //quality/dashboard:generate_dashboard -- \
-            --csv codeql_results/codeql-results.csv \
-            --clang-tidy-dir clang_tidy_results \
-            --lcov coverage_results/coverage.dat \
-            --history codeql_results/quality_history.json \
-            --html codeql_results/dashboard.html \
-            --github-summary
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
 
+          statuses = {
+              "CodeQL": os.environ["CODEQL_STATUS"],
+              "Clang-Tidy": os.environ["CLANG_TIDY_STATUS"],
+              "Full Project Build": os.environ["BUILD_STATUS"],
+              "Formatting": os.environ["FORMATTING_STATUS"],
+              "Safety Sentinel": os.environ["SAFETY_SENTINEL_STATUS"],
+              "Test Suite": os.environ["TEST_SUITE_STATUS"],
+              "Code Coverage": os.environ["COVERAGE_STATUS"],
+          }
+          Path("nightly-inputs/run-statuses.json").write_text(
+              json.dumps(statuses, indent=2), encoding="utf-8"
+          )
+          PY
+      - uses: bazel-contrib/setup-bazel@0.8.5
+        with:
+          bazelisk-cache: true
+          disk-cache: ci-nightly-dashboard
+          repository-cache: true
+      - name: Generate nightly dashboard
+        run: |
+          mkdir -p nightly-dashboard
+          bazel run //quality/dashboard:generate_dashboard -- \
+            --sarif-dir nightly-inputs/check-codeql \
+            --clang-tidy-dir nightly-inputs/check-clang-tidy \
+            --lcov nightly-inputs/check-coverage/coverage_results/coverage.dat \
+            --safety-json nightly-inputs/check-safety-sentinel/safety-security-report.json \
+            --statuses nightly-inputs/run-statuses.json \
+            --history quality_history.json \
+            --html nightly-dashboard/dashboard.html \
+            --github-summary
       - name: Save quality history
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/cache/save@v4
         with:
-          path: codeql_results/quality_history.json
+          path: quality_history.json
           key: quality-history-${{ github.run_id }}
-
-      - name: Upload SARIF
-        if: always()
-        uses: github/codeql-action/upload-sarif@v3
-        with:
-          sarif_file: codeql_results/codeql-results.sarif
-          category: /language:cpp
-        continue-on-error: true
-
-      - name: Upload generated quality dashboard artifact
-        if: always()
+      - name: Upload consolidated dashboard and history
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: nightly-quality-dashboard
           path: |
-            codeql_results/dashboard.html
-            codeql_results/quality_history.json
-            coverage_html/
-          retention-days: 14
+            nightly-dashboard/dashboard.html
+            quality_history.json
+          if-no-files-found: error
+          retention-days: 30

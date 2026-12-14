@@ -12,14 +12,11 @@ int main() try {
 
   std::cout << "Calculator Demo:" << '\n';
   std::cout << a << " + " << b << " = " << calculator.Add(a, b) << '\n';
-  std::cout << a << " + " << b << " + " << c << " = "
-            << calculator.Add(a, b, c) << '\n';
-  std::cout << a << " - " << b << " = " << calculator.Subtract(a, b)
+  std::cout << a << " + " << b << " + " << c << " = " << calculator.Add(a, b, c)
             << '\n';
-  std::cout << a << " * " << b << " = " << calculator.Multiply(a, b)
-            << '\n';
-  std::cout << a << " / " << b << " = " << calculator.Divide(a, b)
-            << '\n';
+  std::cout << a << " - " << b << " = " << calculator.Subtract(a, b) << '\n';
+  std::cout << a << " * " << b << " = " << calculator.Multiply(a, b) << '\n';
+  std::cout << a << " / " << b << " = " << calculator.Divide(a, b) << '\n';
 
   return 0;
 } catch (const std::exception& ex) {

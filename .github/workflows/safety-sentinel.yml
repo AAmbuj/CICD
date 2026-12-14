@@ -1,0 +1,61 @@
+name: Safety Sentinel
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  safety-sentinel:
+    name: Security, dependency and safety checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: bazel-contrib/setup-bazel@0.8.5
+        with:
+          bazelisk-cache: true
+          disk-cache: ci-safety-sentinel
+          repository-cache: true
+      - name: Verify Bazel dependency resolution and lockfile
+        run: bazel mod graph --lockfile_mode=error
+      - name: Scan dependencies, secrets and security configuration
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+          format: json
+          output: trivy-results.json
+          skip-dirs: bazel-bin,bazel-out,bazel-testlogs
+          timeout: 10m
+      - name: Verify requirements, architecture and safety traceability
+        run: bazel test --nokeep_going --notest_keep_going //:safety_sentinel
+      - name: Sanitize security findings for dashboard artifact
+        if: ${{ !cancelled() }}
+        run: |
+          python3 quality/dashboard/sanitize_trivy_report.py \
+            trivy-results.json safety-security-report.json
+      - name: Record check status
+        if: ${{ !cancelled() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          mkdir -p check-result
+          printf '{"status":"%s"}\n' "$JOB_STATUS" > check-result/status.json
+      - name: Upload security and compliance reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-safety-sentinel
+          path: |
+            check-result/status.json
+            safety-security-report.json
+            bazel-testlogs/**/test.log
+            bazel-testlogs/**/test.xml
+          if-no-files-found: warn
+          retention-days: 14

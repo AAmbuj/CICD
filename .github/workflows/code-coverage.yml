@@ -1,0 +1,63 @@
+name: Code Coverage
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  coverage:
+    name: Generate test coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install coverage report tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y lcov
+      - uses: bazel-contrib/setup-bazel@0.8.5
+        with:
+          bazelisk-cache: true
+          disk-cache: ci-coverage
+          repository-cache: true
+      - name: Measure all unit and integration tests
+        run: |
+          targets="$(bazel query 'kind("(cc|py|sh)_test rule", //...) except tests(//:clang_tidy) except tests(//:safety_sentinel)')"
+          test -n "$targets"
+          mapfile -t tests <<< "$targets"
+          bazel coverage --nokeep_going --notest_keep_going "${tests[@]}"
+      - name: Generate coverage reports and summary
+        run: |
+          mkdir -p coverage_results
+          cp "$(bazel info output_path)/_coverage/_coverage_report.dat" coverage_results/coverage.dat
+          test -s coverage_results/coverage.dat
+          lcov --summary coverage_results/coverage.dat 2>&1 | tee coverage_results/summary.txt
+          {
+            echo '## Code coverage'
+            echo '```text'
+            cat coverage_results/summary.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          genhtml coverage_results/coverage.dat --output-directory coverage_html \
+            --title "Project Coverage" --legend --show-details
+      - name: Record check status
+        if: ${{ !cancelled() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          mkdir -p check-result
+          printf '{"status":"%s"}\n' "$JOB_STATUS" > check-result/status.json
+      - name: Upload coverage reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-coverage
+          path: |
+            check-result/status.json
+            coverage_html/
+            coverage_results/
+            bazel-testlogs/**/test.log
+          if-no-files-found: warn
+          retention-days: 14

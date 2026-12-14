@@ -43,6 +43,9 @@
   .trend-dn { color:#27ae60; font-weight:700; font-size:.75rem; margin-left:2px; }
   .trend-eq { color:#8b949e; font-weight:700; font-size:.75rem; margin-left:2px; }
   .section-title { color:var(--muted); font-size:.85rem; text-transform:uppercase; letter-spacing:.05em; margin-bottom:.75rem; font-weight:600; margin-top:1.25rem; }
+  .status-pass { color:#27ae60; font-weight:700; }
+  .status-fail { color:#e74c3c; font-weight:700; }
+  .status-other { color:#e67e22; font-weight:700; }
   .spark-wrap { display:flex; align-items:flex-end; gap:3px; height:32px; background:var(--surface); padding:4px 6px; border-radius:4px; }
   .spark-bar { width:10px; border-radius:2px 2px 0 0; min-height:2px; cursor:default; transition:opacity .15s; }
   .spark-bar:hover { opacity:.7; }
@@ -51,6 +54,21 @@
 <body>
 <h1>Quality Dashboard</h1>
 <p class="meta">Generated: {{ timestamp }}</p>
+
+{% if check_statuses %}
+<h3 class="section-title">Nightly check results</h3>
+<table>
+  <thead><tr><th>Check</th><th>Result</th></tr></thead>
+  <tbody>
+    {% for name, result in check_statuses.items() %}
+    <tr>
+      <td>{{ name }}</td>
+      <td class="{{ 'status-pass' if result == 'success' else ('status-fail' if result == 'failure' else 'status-other') }}">{{ result }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
 
 {# ── Summary cards ── #}
 <div class="cards">
@@ -105,11 +123,21 @@
   {% else %}
     <div class="card"><div class="num" style="color:#95a5a6">N/A</div><div class="label">Coverage</div></div>
   {% endif %}
+
+  {% if not safety_available %}
+    <div class="card"><div class="num" style="color:#95a5a6">N/A</div><div class="label">Safety Sentinel (not run)</div></div>
+  {% else %}
+    <div class="card">
+      <div class="num" style="color:{{ '#e74c3c' if safety_rows else '#27ae60' }}">{{ safety_rows|length }}</div>
+      <div class="label">Safety Sentinel findings</div>
+    </div>
+  {% endif %}
 </div>
 
 <div class="tabs">
   <button class="tab-btn active" onclick="showTab('codeql',this)">CodeQL ({{ codeql_rows|length if codeql_available else 'N/A' }})</button>
   <button class="tab-btn" onclick="showTab('clang',this)">Clang-Tidy ({{ clang_rows|length if clang_available else 'N/A' }})</button>
+  <button class="tab-btn" onclick="showTab('safety',this)">Safety Sentinel ({{ safety_rows|length if safety_available else 'N/A' }})</button>
   <button class="tab-btn" onclick="showTab('coverage',this)">Coverage ({{ ('%.1f'|format(cov.line_pct) ~ '%') if cov else 'N/A' }})</button>
   <button class="tab-btn" onclick="showTab('kpi',this)">KPI / Trends ({{ history|length }} runs)</button>
 </div>
@@ -178,6 +206,30 @@
   {% endif %}
 </div>
 
+{# ── Safety Sentinel tab ── #}
+<div id="tab-safety" class="panel">
+  {% if safety_rows %}
+  <table>
+    <thead><tr><th>Severity</th><th>Category</th><th>Identifier</th><th>Finding</th><th>Target</th></tr></thead>
+    <tbody>
+      {% for r in safety_rows %}
+      <tr>
+        <td><span class="badge" style="background:{{ sev_colour(r.severity) }}">{{ r.severity|upper }}</span></td>
+        <td>{{ r.category }}</td>
+        <td class="mono">{% if r.url %}<a href="{{ r.url }}">{{ r.id }}</a>{% else %}{{ r.id }}{% endif %}</td>
+        <td>{{ r.title }}{% if r.package %}<br><span class="muted">{{ r.package }} {{ r.version }}{% if r.fixed_version %} → {{ r.fixed_version }}{% endif %}</span>{% endif %}</td>
+        <td class="mono muted">{{ r.target }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% elif safety_available %}
+  <p class="empty-msg">No HIGH or CRITICAL dependency, secret, or misconfiguration findings.</p>
+  {% else %}
+  <p class="empty-msg">Safety Sentinel findings are unavailable. Check status and artifacts before drawing a conclusion.</p>
+  {% endif %}
+</div>
+
 {# ── Coverage tab ── #}
 <div id="tab-coverage" class="panel">
   {% if cov %}
@@ -227,7 +279,7 @@
   {% else %}
   <h3 class="section-title">Error Fix KPIs</h3>
   <div class="cards" style="margin-bottom:2rem">
-    {% for label, key, hib, unit in [('CodeQL Findings','codeql',false,''),('Clang-Tidy Warnings','clang_tidy',false,''),('Line Coverage','line_cov',true,'%'),('Branch Coverage','branch_cov',true,'%')] %}
+    {% for label, key, hib, unit in [('CodeQL Findings','codeql',false,''),('Clang-Tidy Warnings','clang_tidy',false,''),('Safety Sentinel Findings','safety_findings',false,''),('Line Coverage','line_cov',true,'%'),('Branch Coverage','branch_cov',true,'%')] %}
     {% set curr = history[-1][key] %}
     {% set prv  = history[-2][key] %}
     {% set orig = history[0][key] %}
@@ -269,7 +321,7 @@
 
   <h3 class="section-title">Run History</h3>
   <table>
-    <thead><tr><th>Date</th><th>CodeQL</th><th>Clang-Tidy</th><th>Line Cov</th><th>Func Cov</th><th>Branch Cov</th></tr></thead>
+    <thead><tr><th>Date</th><th>CodeQL</th><th>Clang-Tidy</th><th>Safety Sentinel</th><th>Line Cov</th><th>Func Cov</th><th>Branch Cov</th></tr></thead>
     <tbody>
       {% for snap in history|reverse %}
       {% set idx = (history|length - 1) - loop.index0 %}
@@ -279,6 +331,7 @@
         <td class="mono">{{ snap.date }}{% if is_latest %}&nbsp;<span style="font-size:.72rem;color:var(--accent)">now</span>{% endif %}</td>
         <td>{{ snap.codeql if snap.codeql is not none else 'N/A' }}{% if ps and snap.codeql is not none and ps.codeql is not none %} {{ delta(snap.codeql, ps.codeql, false) }}{% endif %}</td>
         <td>{{ snap.clang_tidy if snap.clang_tidy is not none else 'N/A' }}{% if ps and snap.clang_tidy is not none and ps.clang_tidy is not none %} {{ delta(snap.clang_tidy, ps.clang_tidy, false) }}{% endif %}</td>
+        <td>{{ snap.safety_findings if snap.safety_findings is not none else 'N/A' }}{% if ps and snap.safety_findings is not none and ps.safety_findings is not none %} {{ delta(snap.safety_findings, ps.safety_findings, false) }}{% endif %}</td>
         <td>{% if snap.line_cov is not none %}<span style="color:{{ cov_colour(snap.line_cov) }}">{{ '%.1f'|format(snap.line_cov) }}%</span>{% if ps and ps.line_cov is not none %} {{ delta(snap.line_cov, ps.line_cov, true) }}{% endif %}{% else %}N/A{% endif %}</td>
         <td>{% if snap.func_cov is not none %}<span style="color:{{ cov_colour(snap.func_cov) }}">{{ '%.1f'|format(snap.func_cov) }}%</span>{% if ps and ps.func_cov is not none %} {{ delta(snap.func_cov, ps.func_cov, true) }}{% endif %}{% else %}N/A{% endif %}</td>
         <td>{% if snap.branch_cov is not none %}<span style="color:{{ cov_colour(snap.branch_cov) }}">{{ '%.1f'|format(snap.branch_cov) }}%</span>{% if ps and ps.branch_cov is not none %} {{ delta(snap.branch_cov, ps.branch_cov, true) }}{% endif %}{% else %}N/A{% endif %}</td>
