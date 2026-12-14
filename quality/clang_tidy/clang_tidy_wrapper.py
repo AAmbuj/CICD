@@ -2,6 +2,7 @@
 
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 
@@ -14,25 +15,27 @@ def find_fetched_clang_tidy() -> str | None:
     roots.append(pathlib.Path(sys.argv[0] + ".runfiles"))
 
     for root in roots:
-        candidate = root / "_main~_repo_rules~clang_tidy_linux_amd64" / "file" / "downloaded"
-        if candidate.exists():
-            return str(candidate)
-        candidate = root / "clang_tidy_linux_amd64" / "file" / "downloaded"
-        if candidate.exists():
+        # The repository directory name depends on the Bazel version (e.g. `+_repo_rules+...`).
+        for candidate in sorted(root.glob("*clang_tidy_linux_amd64/file/downloaded")):
             return str(candidate)
     return None
 
 
 def gcc_system_includes() -> list[str]:
-    command = ["g++", "-E", "-x", "c++", "-", "-v"]
+    # An absolute path lets g++ locate cc1plus when PATH has relative entries (Bazel sandbox).
+    gxx = shutil.which("g++") or "g++"
+    command = [os.path.realpath(gxx) if os.path.isabs(gxx) else gxx, "-E", "-x", "c++", "-", "-v"]
     completed = subprocess.run(
         command,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
-        check=True,
+        check=False,
     )
+    if completed.returncode != 0:
+        print(completed.stdout, file=sys.stderr)
+        completed.check_returncode()
 
     lines = completed.stdout.splitlines()
     includes = []
@@ -56,7 +59,8 @@ def main() -> int:
         print("fetched clang-tidy binary not found in Bazel runfiles", file=sys.stderr)
         return 1
 
-    extra_args = []
+    # Bazel redefines __DATE__/__TIME__ for reproducible builds; not a source finding.
+    extra_args = ["--extra-arg=-Wno-builtin-macro-redefined"]
     for include_dir in gcc_system_includes():
         extra_args.extend([
             "--extra-arg-before=-isystem",

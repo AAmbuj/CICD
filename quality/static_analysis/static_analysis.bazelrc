@@ -1,6 +1,7 @@
-# Clang-tidy configuration
-test:clang-tidy --aspects=//quality/clang_tidy:linters.bzl%clang_tidy_aspect
-test:clang-tidy --output_groups=+rules_lint_report
+# Clang-tidy configuration (lints cc_library/cc_binary targets; the aspect does not follow deps).
+# Prefer `bazel test //:clang_tidy`, which fails on findings.
+build:clang-tidy --aspects=//quality/clang_tidy:linters.bzl%clang_tidy_aspect
+build:clang-tidy --output_groups=+rules_lint_human
 
 # CodeQL configuration
 common:codeql --sandbox_writable_path=/var/tmp

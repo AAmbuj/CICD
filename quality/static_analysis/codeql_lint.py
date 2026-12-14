@@ -8,9 +8,11 @@ import shutil
 import subprocess
 import sys
 
+from python.runfiles import runfiles
+
 
 DEFAULT_EXCLUDED_TARGETS = (
-    "-//:calculator_test",
+    "-//components/calculator:calculator_service_unit_test",
 )
 
 
@@ -29,29 +31,14 @@ def query_stdout(command: list[str], cwd: pathlib.Path) -> str:
     return completed.stdout
 
 
-def find_codeql_binary() -> str | None:
-    roots = []
-    runfiles_dir = os.environ.get("RUNFILES_DIR")
-    if runfiles_dir:
-        roots.append(pathlib.Path(runfiles_dir))
-    roots.append(pathlib.Path(sys.argv[0] + ".runfiles"))
-    roots.append(pathlib.Path(__file__).resolve())
-
-    seen = set()
-    for root in roots:
-        for candidate_root in [root, *root.parents]:
-            if candidate_root in seen or not candidate_root.exists():
-                continue
-            seen.add(candidate_root)
-            direct = candidate_root / "_main~_repo_rules~codeql_bundle_linux64" / "codeql"
-            if direct.exists():
-                return str(direct)
-            direct = candidate_root / "codeql_bundle_linux64" / "codeql"
-            if direct.exists():
-                return str(direct)
-            matches = list(candidate_root.glob("*_repo_rules~codeql_bundle_linux64/codeql"))
-            if matches:
-                return str(matches[0])
+def find_codeql_binary(rlocation_path: str) -> str | None:
+    if rlocation_path:
+        r = runfiles.Create()
+        resolved = r.Rlocation(rlocation_path) if r else None
+        if resolved and os.path.isfile(resolved):
+            # The launcher locates the rest of the bundle relative to its real path.
+            return os.path.realpath(resolved)
+        return None
     return shutil.which("codeql")
 
 
@@ -111,20 +98,32 @@ def main() -> int:
         default="codeql_results",
         help="Directory for analysis results",
     )
+    parser.add_argument(
+        "--codeql-rlocation",
+        default="",
+        help="Runfiles path of the bundled CodeQL launcher (set by the Bazel target); "
+        "without it, `codeql` is looked up on PATH.",
+    )
     args = parser.parse_args()
 
-    repo_root = pathlib.Path(__file__).resolve().parents[2]
-    codeql = find_codeql_binary()
+    repo_root = pathlib.Path(
+        os.environ.get("BUILD_WORKSPACE_DIRECTORY") or pathlib.Path(__file__).resolve().parents[2]
+    )
+    codeql = find_codeql_binary(args.codeql_rlocation)
     if codeql is None:
-        print("codeql binary not found in Bazel runfiles or PATH", file=sys.stderr)
+        source = args.codeql_rlocation or "PATH"
+        print(f"codeql binary not found (looked up: {source})", file=sys.stderr)
         return 1
 
     db_dir = repo_root / args.db
     out_dir = repo_root / args.output_dir
+    sarif_output = out_dir / "codeql-results.sarif"
+    csv_output = out_dir / "codeql-results.csv"
     if db_dir.exists():
         shutil.rmtree(db_dir)
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
+    # Remove only stale results; other files (e.g. quality history) may share the directory.
+    for stale in (sarif_output, csv_output):
+        stale.unlink(missing_ok=True)
     db_dir.mkdir(parents=True, exist_ok=True)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -147,9 +146,8 @@ def main() -> int:
         repo_root,
     )
 
-    sarif_output = out_dir / "codeql-results.sarif"
-    csv_output = out_dir / "codeql-results.csv"
-    query_pack = "codeql/misra-cpp-coding-standards"
+    # Pinned: newer packs may need a newer CLI than the bundled one (2.63.0 fails on CLI 2.23.6).
+    query_pack = "codeql/misra-cpp-coding-standards@2.62.0"
 
     # Download the MISRA pack if it is not already present in the CodeQL bundle.
     run([codeql, "pack", "download", query_pack], repo_root)

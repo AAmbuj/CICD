@@ -1,0 +1,9 @@
+@startuml
+
+package CalculatorElement <<SEooC>> {
+    component CalculatorComponent <<component>> {
+        component CalculatorService <<unit>>
+    }
+}
+
+@enduml

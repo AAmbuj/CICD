@@ -22,7 +22,7 @@ Checks: >
   readability-simplify-boolean-expr,
   readability-string-compare
 
-WarningsAsErrors: ''
+WarningsAsErrors: '*'
 HeaderFilterRegex: '.*\.h$'
 FormatStyle: none
 

@@ -1,5 +1,8 @@
 # Enable Bzlmod (MODULE.bazel) — required for Bazel < 7; default in Bazel 7+
 common --enable_bzlmod
+common --registry=https://raw.githubusercontent.com/eclipse-score/bazel_registry/main/
+common --registry=https://bcr.bazel.build
+common --extra_toolchains=//bazel/toolchains:calculator_libclang_toolchain
 
 # C++ build settings
 build --cxxopt=-std=c++17

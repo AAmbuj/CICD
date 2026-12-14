@@ -9,17 +9,19 @@ filegroup(
 py_library(
     name = "codeql_lint_lib",
     srcs = ["codeql_lint.py"],
-    data = [
-        ":config_file",
-        "@codeql_bundle_linux64//:codeql_bin",
-    ],
+    data = [":config_file"],
+    deps = ["@rules_python//python/runfiles"],
 )
 
 py_binary(
     name = "codeql_lint",
     srcs = ["codeql_lint.py"],
+    args = ["--codeql-rlocation=$(rlocationpath @codeql_bundle_linux64//:codeql_bin)"],
     main = "codeql_lint.py",
-    data = [":config_file"],
+    data = [
+        ":config_file",
+        "@codeql_bundle_linux64//:codeql_bin",
+    ],
     deps = [":codeql_lint_lib"],
     visibility = ["//visibility:public"],
 )

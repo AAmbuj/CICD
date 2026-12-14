@@ -1,4 +1,4 @@
-# LLVM/lcov-based coverage output.
+# gcc/gcov-based coverage, combined into one LCOV report.
 coverage --combined_report=lcov
-coverage --instrumentation_filter=^//,-//quality/,-//docs/
+coverage --instrumentation_filter=^//,-//quality/
 coverage --cxxopt=-std=c++17

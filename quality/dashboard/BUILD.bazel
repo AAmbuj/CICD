@@ -22,3 +22,9 @@ py_binary(
     deps = [":dashboard_lib"],
     visibility = ["//visibility:public"],
 )
+
+py_binary(
+    name = "collect_coverage",
+    srcs = ["collect_coverage.py"],
+    visibility = ["//visibility:public"],
+)

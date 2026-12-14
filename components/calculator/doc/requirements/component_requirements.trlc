@@ -1,0 +1,17 @@
+package CalculatorRequirements
+
+import ScoreReq
+
+ScoreReq.CompReq COMP_001 {
+    description  = "CalculatorService shall return the result produced by the requested C++ floating-point operation, except division by a zero divisor, which is handled by COMP_002."
+    safety       = ScoreReq.Asil.QM
+    derived_from = [CalculatorRequirements.ASR_001@1]
+    version      = 1
+}
+
+ScoreReq.CompReq COMP_002 {
+    description  = "CalculatorService shall throw std::invalid_argument when the divisor compares equal to zero."
+    safety       = ScoreReq.Asil.QM
+    derived_from = [CalculatorRequirements.ASR_001@1]
+    version      = 1
+}

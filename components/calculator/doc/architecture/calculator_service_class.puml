@@ -1,0 +1,25 @@
+@startuml
+
+namespace demo {
+    namespace calculator {
+        interface ICalculatorService {
+            + Add(lhs : double, rhs : double) : double
+            + Add(lhs : double, rhs : double, extra : double) : double
+            + Subtract(lhs : double, rhs : double) : double
+            + Multiply(lhs : double, rhs : double) : double
+            + Divide(lhs : double, rhs : double) : double
+        }
+
+        class CalculatorService {
+            + Add(lhs : double, rhs : double) : double
+            + Add(lhs : double, rhs : double, extra : double) : double
+            + Subtract(lhs : double, rhs : double) : double
+            + Multiply(lhs : double, rhs : double) : double
+            + Divide(lhs : double, rhs : double) : double
+        }
+
+        CalculatorService ..|> ICalculatorService
+    }
+}
+
+@enduml

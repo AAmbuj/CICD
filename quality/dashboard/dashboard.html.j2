@@ -63,24 +63,36 @@
       </div>
     {% endif %}
   {% endfor %}
-  {% if not codeql_rows %}
+  {% if not codeql_available %}
+    <div class="card">
+      <div class="num" style="color:#95a5a6">N/A</div>
+      <div class="label">CodeQL findings (not run)</div>
+    </div>
+  {% elif not codeql_rows %}
     <div class="card">
       <div class="num" style="color:#27ae60">0</div>
-      {% if prev %}<div class="delta">{{ delta(0, prev.codeql, false) }}</div>{% endif %}
+      {% if prev and prev.codeql is not none %}<div class="delta">{{ delta(0, prev.codeql, false) }}</div>{% endif %}
       <div class="label">CodeQL findings</div>
     </div>
-  {% elif prev %}
+  {% elif prev and prev.codeql is not none %}
     <div class="card" style="border-style:dashed;min-width:80px">
       <div class="num" style="font-size:1.25rem">{{ delta(codeql_rows|length, prev.codeql, false) }}</div>
       <div class="label">CodeQL Δ</div>
     </div>
   {% endif %}
 
+  {% if not clang_available %}
+  <div class="card">
+    <div class="num" style="color:#95a5a6">N/A</div>
+    <div class="label">Clang-Tidy (not run)</div>
+  </div>
+  {% else %}
   <div class="card">
     <div class="num" style="color:{{ '#e74c3c' if clang_errors else ('#e67e22' if clang_rows else '#27ae60') }}">{{ clang_rows|length }}</div>
-    {% if prev %}<div class="delta">{{ delta(clang_rows|length, prev.clang_tidy, false) }}</div>{% endif %}
+    {% if prev and prev.clang_tidy is not none %}<div class="delta">{{ delta(clang_rows|length, prev.clang_tidy, false) }}</div>{% endif %}
     <div class="label">Clang-Tidy</div>
   </div>
+  {% endif %}
 
   {% if cov %}
     {% for key, hk, label in [('line_pct','line_cov','Line Cov'),('func_pct','func_cov','Func Cov'),('branch_pct','branch_cov','Branch Cov')] %}
@@ -96,8 +108,8 @@
 </div>
 
 <div class="tabs">
-  <button class="tab-btn active" onclick="showTab('codeql',this)">CodeQL ({{ codeql_rows|length }})</button>
-  <button class="tab-btn" onclick="showTab('clang',this)">Clang-Tidy ({{ clang_rows|length }})</button>
+  <button class="tab-btn active" onclick="showTab('codeql',this)">CodeQL ({{ codeql_rows|length if codeql_available else 'N/A' }})</button>
+  <button class="tab-btn" onclick="showTab('clang',this)">Clang-Tidy ({{ clang_rows|length if clang_available else 'N/A' }})</button>
   <button class="tab-btn" onclick="showTab('coverage',this)">Coverage ({{ ('%.1f'|format(cov.line_pct) ~ '%') if cov else 'N/A' }})</button>
   <button class="tab-btn" onclick="showTab('kpi',this)">KPI / Trends ({{ history|length }} runs)</button>
 </div>
@@ -127,8 +139,10 @@
       {% endfor %}
     </tbody>
   </table>
-  {% else %}
+  {% elif codeql_available %}
   <p class="empty-msg">No CodeQL findings — clean code!</p>
+  {% else %}
+  <p class="empty-msg">CodeQL was not run or its results are unavailable. No conclusion can be drawn.</p>
   {% endif %}
 </div>
 
@@ -157,8 +171,10 @@
       {% endfor %}
     </tbody>
   </table>
-  {% else %}
+  {% elif clang_available %}
   <p class="empty-msg">No Clang-Tidy warnings — clean code!</p>
+  {% else %}
+  <p class="empty-msg">Clang-Tidy was not run or its reports are unavailable. No conclusion can be drawn.</p>
   {% endif %}
 </div>
 
@@ -230,13 +246,13 @@
 
   <h3 class="section-title">Trend Sparklines</h3>
   <div style="display:flex;gap:2rem;flex-wrap:wrap;margin-bottom:2rem">
-    {% set max_cq = [history|map(attribute='codeql')|select('number')|list|max, 1]|max %}
+    {% set max_cq = (history|map(attribute='codeql')|select('number')|list + [1])|max %}
     <div>
       <div class="muted" style="font-size:.8rem;margin-bottom:4px">CodeQL findings</div>
       <div class="spark-wrap">
         {% for s in history %}
           {% set h = ((s.codeql or 0) / max_cq * 30)|int %}
-          <div class="spark-bar" style="height:{{ [h,2]|max }}px;background:{{ '#e74c3c' if (s.codeql or 0) > 0 else '#27ae60' }}" title="{{ s.date }} — {{ s.codeql or 0 }} findings"></div>
+          <div class="spark-bar" style="height:{{ [h,2]|max }}px;background:{{ '#95a5a6' if s.codeql is none else ('#e74c3c' if s.codeql > 0 else '#27ae60') }}" title="{{ s.date }} — {{ s.codeql if s.codeql is not none else 'not run' }} findings"></div>
         {% endfor %}
       </div>
     </div>

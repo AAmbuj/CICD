@@ -1,0 +1,158 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//quality/clang_tidy:linters.bzl", "clang_tidy_test")
+load("//quality/dashboard:quality_dashboard.bzl", "quality_dashboard_page")
+load(
+    "@score_tooling//bazel/rules/rules_score:rules_score.bzl",
+    "assumed_system_requirements",
+    "architectural_design",
+    "component",
+    "component_requirements",
+    "dependability_analysis",
+    "dependable_element",
+    "glossary",
+    "unit",
+    "unit_design",
+)
+
+cc_library(
+    name = "calculator_operations",
+    srcs = [
+        "src/operations/arithmetic_operations.cc",
+    ],
+    hdrs = [
+        "include/calculator/operations.h",
+        "include/calculator/operations/arithmetic_operations.h",
+    ],
+    includes = ["include"],
+    visibility = ["//visibility:private"],
+)
+
+cc_library(
+    name = "calculator_core",
+    srcs = [
+        "src/core/calculator_service.cc",
+    ],
+    hdrs = [
+        "include/calculator/calculator_service.h",
+        "include/calculator/i_calculator_service.h",
+    ],
+    includes = ["include"],
+    deps = [":calculator_operations"],
+    visibility = ["//visibility:private"],
+)
+
+cc_library(
+    name = "calculator_lib",
+    hdrs = [
+        "include/calculator/calculator_service.h",
+        "include/calculator/i_calculator_service.h",
+        "include/calculator/operations.h",
+        "include/calculator/operations/arithmetic_operations.h",
+    ],
+    includes = ["include"],
+    deps = [
+        ":calculator_core",
+        ":calculator_operations",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_test(
+    name = "calculator_service_unit_test",
+    srcs = ["tests/unit/calculator_service_unit_test.cc"],
+    deps = [
+        ":calculator_lib",
+        "@googletest//:gtest_main",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The Clang-Tidy aspect does not propagate through deps, so lint the libraries directly.
+clang_tidy_test(
+    name = "clang_tidy",
+    srcs = [
+        ":calculator_core",
+        ":calculator_operations",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+assumed_system_requirements(
+    name = "assumed_system_requirements",
+    srcs = ["doc/requirements/assumed_system_requirements.trlc"],
+)
+
+component_requirements(
+    name = "component_requirements",
+    srcs = ["doc/requirements/component_requirements.trlc"],
+    deps = [":assumed_system_requirements"],
+)
+
+architectural_design(
+    name = "calculator_architecture",
+    static = ["doc/architecture/static_design.puml"],
+)
+
+unit_design(
+    name = "calculator_service_design",
+    static = ["doc/architecture/calculator_service_class.puml"],
+)
+
+unit(
+    name = "CalculatorService",
+    unit_design = [":calculator_service_design"],
+    implementation = [":calculator_core"],
+    scope = [":calculator_operations"],
+    tests = [":calculator_service_unit_test"],
+    maturity = "development",
+)
+
+component(
+    name = "CalculatorComponent",
+    components = [":CalculatorService"],
+    # The ASRs are listed so lobster can resolve the CompReqs' derived_from links.
+    requirements = [
+        ":assumed_system_requirements",
+        ":component_requirements",
+    ],
+    test_case_coverage_lock = "test_case_coverage.lock.yaml",
+    maturity = "development",
+)
+
+dependability_analysis(
+    name = "calculator_dependability_analysis",
+    arch_design = ":calculator_architecture",
+)
+
+quality_dashboard_page(
+    name = "quality_dashboard",
+    template = "doc/verification/quality_dashboard.rst",
+    tests = [":calculator_service_unit_test"],
+    lint_targets = [
+        ":calculator_core",
+        ":calculator_operations",
+    ],
+    instrumentation_filter = "^//components/calculator[/:]",
+    testonly = True,
+)
+
+# rules_score has no dedicated checklist rule; glossary() publishes plain RST pages.
+glossary(
+    name = "quality_dashboard_page",
+    srcs = [":quality_dashboard"],
+    testonly = True,
+)
+
+dependable_element(
+    name = "CalculatorElement",
+    requirements = [":assumed_system_requirements"],
+    architectural_design = [":calculator_architecture"],
+    dependability_analysis = [":calculator_dependability_analysis"],
+    components = [":CalculatorComponent"],
+    tests = [],
+    checklists = [":quality_dashboard_page"],
+    integrity_level = "QM",
+    maturity = "development",
+    visibility = ["//:__pkg__"],
+)

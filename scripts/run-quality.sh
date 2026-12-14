@@ -44,16 +44,15 @@ run_check() {
   exit 1
 }
 
-run_check "Clang-Tidy" bazel test --config=clang-tidy //quality:Clang-tidy
+run_check "Clang-Tidy" bazel test //quality:Clang-tidy
 
 run_check "CodeQL" bazel run //quality:CodeQL -- --target=//...
 
 run_check "Coverage" bazel coverage //quality:Coverage
 
 echo "==> Collecting results"
-mkdir -p clang_tidy_results coverage_results
-find bazel-bin -name "*.AspectRulesLintClangTidy.report" \
-  -exec cp {} clang_tidy_results/ \; 2>/dev/null || true
+scripts/collect-clang-tidy-reports.sh clang_tidy_results
+mkdir -p coverage_results
 REPORT="$(bazel info output_path)/_coverage/_coverage_report.dat"
 if [[ -f "$REPORT" ]]; then
   cp "$REPORT" coverage_results/coverage.dat

@@ -5,9 +5,11 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  schedule:
-    # Run every Monday at 08:00 UTC to catch new vulnerability signatures
-    - cron: '0 8 * * 1'
+  # Scheduled CodeQL runs are part of nightly-quality.yml.
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   analyze:
@@ -39,27 +41,14 @@ jobs:
           sarif_file: codeql_results/codeql-results.sarif
           category: /language:cpp
 
-      - name: Restore quality history
-        if: always()
-        run: |
-          OWNER="${GITHUB_REPOSITORY_OWNER}"
-          REPO_NAME="${GITHUB_REPOSITORY#*/}"
-          if [[ "${REPO_NAME}" == "${OWNER}.github.io" ]]; then
-            BASE_URL="https://${OWNER}.github.io"
-          else
-            BASE_URL="https://${OWNER}.github.io/${REPO_NAME}"
-          fi
-          mkdir -p codeql_results
-          curl -fsSL "${BASE_URL}/dashboard/quality_history.json" \
-            -o codeql_results/quality_history.json 2>/dev/null || true
-
       - name: Generate analysis dashboard
         if: always()
         run: |
+          # CodeQL-only snapshot; Clang-Tidy and coverage show as "not run" here.
+          # Trends across runs are tracked by nightly-quality.yml.
           bazel run //quality/dashboard:generate_dashboard -- \
             --csv            codeql_results/codeql-results.csv \
             --clang-tidy-dir clang_tidy_results \
-            --history        codeql_results/quality_history.json \
             --html           codeql_results/dashboard.html \
             --github-summary
 

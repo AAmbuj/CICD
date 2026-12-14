@@ -1,0 +1,10 @@
+package CalculatorRequirements
+
+import ScoreReq
+
+ScoreReq.AssumedSystemReq ASR_001 {
+    description = "The integrating system shall define the supported numeric input domain and the required behavior for non-finite arithmetic results."
+    safety      = ScoreReq.Asil.QM
+    rationale   = "The calculator exposes floating-point operations and does not impose an application-specific numeric domain."
+    version     = 1
+}

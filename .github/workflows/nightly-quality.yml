@@ -22,9 +22,16 @@ jobs:
           disk-cache: ${{ github.workflow }}
           repository-cache: true
 
+      - name: Restore quality history
+        uses: actions/cache/restore@v4
+        with:
+          path: codeql_results/quality_history.json
+          key: quality-history-${{ github.run_id }}
+          restore-keys: quality-history-
+
       - name: Run Clang-Tidy
         continue-on-error: true
-        run: bazel test --config=clang-tidy //...
+        run: bazel test //:clang_tidy
 
       - name: Run CodeQL
         continue-on-error: true
@@ -37,8 +44,8 @@ jobs:
       - name: Collect results & generate dashboard
         if: always()
         run: |
-          mkdir -p clang_tidy_results coverage_results coverage_html
-          find bazel-bin -name "*.AspectRulesLintClangTidy.report" -exec cp {} clang_tidy_results/ \; 2>/dev/null || true
+          scripts/collect-clang-tidy-reports.sh clang_tidy_results
+          mkdir -p coverage_results coverage_html
           REPORT="$(bazel info output_path)/_coverage/_coverage_report.dat"
           [[ -f "$REPORT" ]] && cp "$REPORT" coverage_results/coverage.dat && genhtml "$REPORT" -o coverage_html --legend || true
           bazel run //quality/dashboard:generate_dashboard -- \
@@ -48,6 +55,13 @@ jobs:
             --history codeql_results/quality_history.json \
             --html codeql_results/dashboard.html \
             --github-summary
+
+      - name: Save quality history
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: codeql_results/quality_history.json
+          key: quality-history-${{ github.run_id }}
 
       - name: Upload SARIF
         if: always()

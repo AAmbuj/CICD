@@ -86,17 +86,44 @@ def load_codeql_csv(path: pathlib.Path) -> list[dict]:
 
 _CT_FULL_RE   = re.compile(r'^(.+?):(\d+):\d+: (warning|error): (.+?) \[([^\]]+)\]\s*$')
 _CT_SIMPLE_RE = re.compile(r'^(warning|error): (.+?) \[([^\]]+)\]\s*$')
+_CT_REPORT_GLOB = "*.AspectRulesLintClangTidy.out"
 
 
-def load_clang_tidy(search_dir: pathlib.Path) -> list[dict]:
-    if not search_dir.exists():
-        return []
+def _clang_check_name(raw: str) -> str:
+    # WarningsAsErrors appends ",-warnings-as-errors" to the check list.
+    return ",".join(c for c in raw.split(",") if c != "-warnings-as-errors")
+
+
+def _repo_relative(path: str) -> str:
+    # Lint actions report absolute sandbox paths (".../execroot/_main/<repo path>").
+    marker = "/execroot/_main/"
+    return path.split(marker, 1)[1] if marker in path else path
+
+
+def _read_exit_code(report_file: pathlib.Path) -> int | None:
+    exit_file = report_file.with_name(report_file.name + ".exit_code")
+    if not exit_file.is_file():
+        return None
+    try:
+        return int(exit_file.read_text(encoding="utf-8").strip() or 0)
+    except ValueError:
+        return None
+
+
+def load_clang_tidy(search_dir: pathlib.Path) -> tuple[list[dict], bool]:
+    """Return (findings, available); available is False when no report was found."""
+    if not search_dir.is_dir():
+        return [], False
+    report_files = sorted(search_dir.rglob(_CT_REPORT_GLOB))
     findings, seen = [], set()
-    for report_file in search_dir.rglob("*.AspectRulesLintClangTidy.report"):
+    for report_file in report_files:
+        parsed_before = len(findings)
         for line in report_file.read_text(encoding="utf-8", errors="replace").splitlines():
             m = _CT_FULL_RE.match(line)
             if m:
                 fpath, lineno, sev, msg, check = m.groups()
+                fpath = _repo_relative(fpath)
+                check = _clang_check_name(check)
                 key = (fpath, lineno, check, msg[:80])
                 if key not in seen:
                     seen.add(key)
@@ -106,12 +133,20 @@ def load_clang_tidy(search_dir: pathlib.Path) -> list[dict]:
             m = _CT_SIMPLE_RE.match(line)
             if m:
                 sev, msg, check = m.groups()
+                check = _clang_check_name(check)
                 key = ("", "", check, msg[:80])
                 if key not in seen:
                     seen.add(key)
                     findings.append({"path": "", "line": "",
                                      "severity": sev, "message": msg, "check": check})
-    return sorted(findings, key=lambda r: (0 if r["severity"] == "error" else 1, r["path"]))
+        exit_code = _read_exit_code(report_file)
+        if exit_code and len(findings) == parsed_before:
+            findings.append({"path": report_file.name, "line": "", "severity": "error",
+                             "message": f"clang-tidy exited with code {exit_code} "
+                                        "without a parseable diagnostic",
+                             "check": "clang-tidy-failure"})
+    findings.sort(key=lambda r: (0 if r["severity"] == "error" else 1, r["path"]))
+    return findings, bool(report_files)
 
 
 def load_lcov(path: pathlib.Path) -> tuple[dict, list[dict]]:
@@ -173,7 +208,10 @@ def save_history(path: pathlib.Path, history: list[dict]) -> None:
 
 
 # ── HTML rendering ────────────────────────────────────────────────────────────
-def render_dashboard(codeql_rows, clang_rows, cov_summary, cov_files, history, timestamp) -> str:
+def render_dashboard(
+    codeql_rows, codeql_available, clang_rows, clang_available, cov_summary, cov_files,
+    history, timestamp
+) -> str:
     env = Environment(loader=FileSystemLoader(str(_TEMPLATE_DIR)), autoescape=True)
     env.globals["sev_colour"] = _sev_colour
     env.globals["cov_colour"] = _cov_colour
@@ -184,8 +222,10 @@ def render_dashboard(codeql_rows, clang_rows, cov_summary, cov_files, history, t
     return tmpl.render(
         timestamp=timestamp,
         codeql_rows=codeql_rows,
+        codeql_available=codeql_available,
         codeql_counts=Counter(r["severity"].lower() for r in codeql_rows),
         clang_rows=clang_rows,
+        clang_available=clang_available,
         clang_counts=Counter(r["severity"] for r in clang_rows),
         clang_errors=sum(1 for r in clang_rows if r["severity"] == "error"),
         cov=cov_summary or None,
@@ -195,11 +235,23 @@ def render_dashboard(codeql_rows, clang_rows, cov_summary, cov_files, history, t
     )
 
 
+def write_embedded_rst(template: pathlib.Path, output: pathlib.Path, html: str) -> None:
+    srcdoc = html.replace("&", "&amp;").replace('"', "&quot;").replace("\n", "&#10;")
+    iframe = (f'<iframe title="Quality dashboard" srcdoc="{srcdoc}" '
+              'style="width:100%;height:1600px;border:0"></iframe>')
+    output.write_text(template.read_text(encoding="utf-8").rstrip() + "\n\n.. raw:: html\n\n   "
+                      + iframe + "\n", encoding="utf-8")
+
+
 # ── GitHub Actions step summary ───────────────────────────────────────────────
-def write_github_summary(codeql_rows, clang_rows, cov_summary, history, summary_path) -> None:
+def write_github_summary(
+    codeql_rows, codeql_available, clang_rows, clang_available, cov_summary, history, summary_path
+) -> None:
     lines = ["## Quality Dashboard\n",
              "### CodeQL (MISRA C++)\n"]
-    if not codeql_rows:
+    if not codeql_available:
+        lines.append("**Not run: CodeQL results are unavailable.**\n")
+    elif not codeql_rows:
         lines.append("**No findings.** :white_check_mark:\n")
     else:
         counts = Counter(r["severity"].lower() for r in codeql_rows)
@@ -209,7 +261,9 @@ def write_github_summary(codeql_rows, clang_rows, cov_summary, history, summary_
             if sev in counts: lines.append(f"| {sev.capitalize()} | {counts[sev]} |")
 
     lines += ["", "### Clang-Tidy\n"]
-    if not clang_rows:
+    if not clang_available:
+        lines.append("**Not run: Clang-Tidy reports are unavailable.**\n")
+    elif not clang_rows:
         lines.append("**No warnings.** :white_check_mark:\n")
     else:
         counts = Counter(r["severity"] for r in clang_rows)
@@ -258,6 +312,9 @@ def main() -> int:
     parser.add_argument("--html",           default="codeql_results/dashboard.html")
     parser.add_argument("--github-summary", action="store_true")
     parser.add_argument("--history",        default="codeql_results/quality_history.json")
+    parser.add_argument("--rst-template",   default="",
+                        help="RST page to which the dashboard is appended as an embedded iframe")
+    parser.add_argument("--rst",            default="", help="Output RST page (requires --rst-template)")
     parser.add_argument("--serve",          action="store_true")
     parser.add_argument("--port",           type=int, default=8080)
     args = parser.parse_args()
@@ -273,25 +330,31 @@ def main() -> int:
     hist_path      = _r(args.history)
     html_path.parent.mkdir(parents=True, exist_ok=True)
 
+    codeql_available       = csv_path.is_file()
     codeql_rows            = load_codeql_csv(csv_path)
-    clang_rows             = load_clang_tidy(clang_tidy_dir)
+    clang_rows, clang_available = load_clang_tidy(clang_tidy_dir)
     cov_summary, cov_files = load_lcov(lcov_path)
     timestamp = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
     history = load_history(hist_path)
-    history.append({"date": timestamp, "codeql": len(codeql_rows),
-                    "clang_tidy": len(clang_rows),
+    history.append({"date": timestamp, "codeql": len(codeql_rows) if codeql_available else None,
+                    "clang_tidy": len(clang_rows) if clang_available else None,
                     "line_cov":   cov_summary.get("line_pct")   if cov_summary else None,
                     "func_cov":   cov_summary.get("func_pct")   if cov_summary else None,
                     "branch_cov": cov_summary.get("branch_pct") if cov_summary else None})
     save_history(hist_path, history)
 
-    html_path.write_text(render_dashboard(codeql_rows, clang_rows,
-                                          cov_summary, cov_files, history, timestamp),
+    html_path.write_text(render_dashboard(codeql_rows, codeql_available, clang_rows,
+                                          clang_available, cov_summary, cov_files, history,
+                                          timestamp),
                          encoding="utf-8")
+    if args.rst:
+        write_embedded_rst(_r(args.rst_template), _r(args.rst), html_path.read_text(encoding="utf-8"))
     print(f"Dashboard written to: {html_path}")
-    print(f"  CodeQL:     {len(codeql_rows)} findings")
-    print(f"  Clang-Tidy: {len(clang_rows)} warnings")
+    print(f"  CodeQL:     {len(codeql_rows)} findings" if codeql_available
+          else "  CodeQL:     not run (results unavailable)")
+    print(f"  Clang-Tidy: {len(clang_rows)} warnings" if clang_available
+          else "  Clang-Tidy: not run (reports unavailable)")
     if cov_summary:
         print(f"  Coverage:   {cov_summary['line_pct']:.1f}% lines  "
               f"{cov_summary['func_pct']:.1f}% funcs  "
@@ -302,7 +365,10 @@ def main() -> int:
     if args.github_summary:
         summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary_file:
-            write_github_summary(codeql_rows, clang_rows, cov_summary, history, summary_file)
+            write_github_summary(
+                codeql_rows, codeql_available, clang_rows, clang_available, cov_summary,
+                history, summary_file
+            )
         else:
             print("Warning: --github-summary set but $GITHUB_STEP_SUMMARY not defined",
                   file=sys.stderr)
